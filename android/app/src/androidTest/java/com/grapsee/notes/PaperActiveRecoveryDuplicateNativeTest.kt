@@ -55,7 +55,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
     private fun tap(tag:String){target(tag);stage("touch $tag");node(tag).performTouchInput{click()}}
     // Only this actual platform-dialog route may use its unique vertical scroll.
     // Match native screen geometry independently from Compose's dialog-local bounds.
-    private fun activeModalTouch(s:ActivityScenario<NotesActivity>,tag:String){
+    private fun activeModalTouch(s:ActivityScenario<NotesActivity>,tag:String,expectedRecord:ActiveDraftRecovery?=null){
         val owner=requireNotNull(model(s){it.activeRecoveryPrompt})
         assertTrue(tag in setOf("active-recovery-later","active-recovery-discard"))
         val files=listOf(book,explicit,media,journal)
@@ -133,6 +133,18 @@ class PaperActiveRecoveryDuplicateNativeTest {
         File(dir,"$tag-target-proof.json").writeText(result.toString())
         val r=selected.getJSONArray("nativeBounds")
         val x=(r.getInt(0)+r.getInt(2))/2f;val y=(r.getInt(1)+r.getInt(3))/2f
+        if(tag=="active-recovery-discard"){
+            // The exact current Desk Review owner is checked after both
+            // real physical targets and all existing geometry/raw checks,
+            // just before the original single genuine Discard touch.
+            exactOwner()
+            val raw=mapOf("notebook" to book.readBytes(),"journal" to journal.readBytes(),
+                "explicit" to explicit.takeIf(File::isFile)?.readBytes(),"media" to media.takeIf(File::isFile)?.readBytes())
+            val onDisk=actualJournal()
+            model(s){m->actualRecoveryPreActionReadProof(m,requireNotNull(expectedRecord),onDisk,"discard",raw,
+                File(dir,"committed-pre-discard-read-identity.json"))}
+            exactOwner()
+        }
         stage("active modal full48 physical proof $tag sha256="+sha(File(dir,"$tag-target-proof.json").readBytes()))
         stage("touch $tag")
         val down=SystemClock.uptimeMillis()
@@ -301,7 +313,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
             tap("editor-recovery-later");await("home-new-note")
             tap("tab-more");tap("paper-more-draft-desk");await("paper-draft-desk")
             tap("paper-draft-desk-active-review");exactText("active-recovery-title",duplicate.title);absent("active-recovery-resume")
-            activeModalTouch(s,"active-recovery-discard")
+            activeModalTouch(s,"active-recovery-discard",record)
             screen.waitUntil(30000){!journal.exists()&&model(s){it.activeRecoveryPrompt==null&&!it.busy}}
             assertArrayEquals(allRaw.getValue(book),book.readBytes());assertArrayEquals(allRaw.getValue(explicit),explicit.readBytes())
             assertArrayEquals(allRaw.getValue(media),media.readBytes());assertEquals(before,actualBook())

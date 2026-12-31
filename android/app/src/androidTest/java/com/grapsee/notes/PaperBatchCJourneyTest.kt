@@ -1732,11 +1732,66 @@ class PaperBatchCJourneyTest {
             node("paper-folder-appearance-icon-$icon").assertIsSelected()
             awaitModel(s){it.paperFolderAppearanceChoice?.icon==icon&&it.paperFolderAppearanceChoice?.catalogID==folderArt}
         }
-        fun coverChoice(s:ActivityScenario<NotesActivity>){
-            action("editor-more");action("editor-catalog-cover");await("paper-asset-catalog-cover")
-            choose(s,coverArt,"Winter fir tree with snow")
-            await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
-            reveal("paper-cover-preview");await("paper-cover-preview")
+        data class CurrentCover(val draft:Draft,val routeOwner:Any,val revision:Long,val candidate:CustomNoteCover,val chooserNode:Int)
+        fun coverState(s:ActivityScenario<NotesActivity>):CurrentCover{
+            val root=node("note-cover-chooser").fetchSemanticsNode()
+            var result:CurrentCover?=null
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+                result=CurrentCover(requireNotNull(m.draft),m.homeDeleteRouteOwner,m.customCoverCandidateRevision,requireNotNull(m.chooserCustomCover),root.id)}
+            return requireNotNull(result)
+        }
+        fun assertCoverCurrent(s:ActivityScenario<NotesActivity>,owner:CurrentCover,expected:Draft,raw:ByteArray){
+            assertTrue(model(s){m->m.draft===owner.draft&&m.homeDeleteRouteOwner===owner.routeOwner&&
+                m.customCoverCandidateRevision==owner.revision&&m.chooserCustomCover===owner.candidate&&!m.busy})
+            assertEquals(expected,owner.draft);assertEquals(coverSHA,sha(owner.candidate.bytes()))
+            assertEquals(owner.chooserNode,node("note-cover-chooser").fetchSemanticsNode().id)
+            assertArrayEquals(raw,java.nio.file.Files.readAllBytes(file))
+            screen.onAllNodesWithText("Could not apply this cover. Your choices are kept.",useUnmergedTree=true).let{errors->
+                assertEquals("Obsolete callback must not publish a current chooser error",0,errors.fetchSemanticsNodes().size)}
+        }
+        fun previewDiagnostic(s:ActivityScenario<NotesActivity>,suffix:String){
+            val previews=screen.onAllNodesWithTag("paper-cover-preview",useUnmergedTree=true)
+            val nodes=previews.fetchSemanticsNodes();val rows=JSONArray()
+            nodes.forEachIndexed{i,n->
+                val root=n.boundsInRoot;val window=n.boundsInWindow
+                rows.put(JSONObject().put("actualNodeId",n.id).put("actualBoundsInRoot",root.toString())
+                    .put("actualBoundsInWindow",window.toString()).put("actualSemanticWidth",n.size.width)
+                    .put("actualSemanticHeight",n.size.height).put("actualDisplayed",runCatching{previews[i].isDisplayed()}.getOrDefault(false))
+                    .put("actualContentDescription",JSONArray(n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty())))
+            }
+            val v=JSONObject().put("actualCount",nodes.size).put("actualNodes",rows)
+                .put("actualRootPackage",inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?:JSONObject.NULL)
+            s.onActivity{a->val m=ViewModelProvider(a)[NotesModel::class.java]
+                v.put("actualDraftId",m.draft?.draftId?:JSONObject.NULL).put("actualCandidateRevision",m.customCoverCandidateRevision)
+                    .put("actualCandidateSHA256",m.chooserCustomCover?.let{sha(it.bytes())}?:JSONObject.NULL)}
+            File(dir,"diagnostic-catalog-cover-preview-$suffix.json").writeText(v.toString())
+        }
+        fun coverChoice(s:ActivityScenario<NotesActivity>,expected:Draft,raw:ByteArray){
+            try{
+                action("editor-more");action("editor-catalog-cover");await("paper-asset-catalog-cover")
+                choose(s,coverArt,"Winter fir tree with snow")
+                await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
+                val owner=coverState(s)
+                assertCoverCurrent(s,owner,expected,raw)
+                // The decoder's actual loaded Image is the sole unmerged
+                // marker. No enclosing placeholder or duplicate tag can
+                // substitute for this exact selected original artwork.
+                val previews=screen.onAllNodesWithTag("paper-cover-preview",useUnmergedTree=true)
+                screen.waitUntil(25000){
+                    val nodes=previews.fetchSemanticsNodes()
+                    nodes.size==1&&nodes.single().config.getOrNull(SemanticsProperties.ContentDescription)==listOf("Chosen photo")
+                }
+                reveal("paper-cover-preview");await("paper-cover-preview")
+                val loaded=previews.fetchSemanticsNodes()
+                assertEquals("Exactly one actual loaded native preview",1,loaded.size)
+                assertEquals(listOf("Chosen photo"),loaded.single().config.getOrNull(SemanticsProperties.ContentDescription))
+                assertTrue("Actual loaded chosen source fully visible",fullyVisible("paper-cover-preview"))
+                assertCoverCurrent(s,owner,expected,raw)
+                previewDiagnostic(s,"second-loaded");pickerDiagnostic("catalog-cover-second-loaded")
+            }catch(failure:Throwable){
+                runCatching{previewDiagnostic(s,"second-failure")}.exceptionOrNull()?.let(failure::addSuppressed)
+                assetFailure(s,"catalog-cover-second-preview",failure);throw failure
+            }
         }
         fun live(s:ActivityScenario<NotesActivity>):Draft{
             var value:Draft?=null;s.onActivity{a->value=ViewModelProvider(a)[NotesModel::class.java].draft};return requireNotNull(value)
@@ -1801,20 +1856,32 @@ class PaperBatchCJourneyTest {
             openActualCoverCatalogFromChooser(s);choose(s,coverArt,"Winter fir tree with snow")
             await("note-cover-chooser");awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
             assertEquals(untouched,live(s));assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
-            screen.runOnIdle{oldApply();oldBack()};screen.waitForIdle();await("note-cover-chooser")
+            val afterCatalogOwner=coverState(s)
+            try{
+                assertCoverCurrent(s,afterCatalogOwner,untouched,originalBytes)
+                screen.runOnIdle{oldApply();oldBack()};screen.waitForIdle();await("note-cover-chooser")
+                assertCoverCurrent(s,afterCatalogOwner,untouched,originalBytes)
+            }catch(failure:Throwable){runCatching{previewDiagnostic(s,"catalog-stale-failure")}.exceptionOrNull()?.let(failure::addSuppressed)
+                assetFailure(s,"catalog-cover-stale-owner",failure);throw failure}
             assertEquals(untouched,live(s));awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
             assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
             val recreatedApply=oldClick("editor-art-apply");val recreatedBack=oldClick("paper-page-back")
             s.recreate();await("note-cover-chooser")
             awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
-            screen.runOnIdle{recreatedApply();recreatedBack()};screen.waitForIdle();await("note-cover-chooser")
+            val afterRecreationOwner=coverState(s)
+            try{
+                assertCoverCurrent(s,afterRecreationOwner,untouched,originalBytes)
+                screen.runOnIdle{recreatedApply();recreatedBack()};screen.waitForIdle();await("note-cover-chooser")
+                assertCoverCurrent(s,afterRecreationOwner,untouched,originalBytes)
+            }catch(failure:Throwable){runCatching{previewDiagnostic(s,"recreated-stale-failure")}.exceptionOrNull()?.let(failure::addSuppressed)
+                assetFailure(s,"catalog-cover-recreated-stale-owner",failure);throw failure}
             assertEquals(untouched,live(s));awaitModel(s){it.chooserCustomCover?.let{c->sha(c.bytes())==coverSHA}==true}
             assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file))
             assetStage("actual obsolete cover chooser callbacks rejected after real catalogue return and Activity recreation")
             pickerDiagnostic("catalog-cover-pending")
             action("paper-page-back");await("editor-title");assertEquals(untouched,live(s))
             assertArrayEquals(originalBytes,java.nio.file.Files.readAllBytes(file));assetStage("actual note cover pending selection Cancel exact note unchanged")
-            coverChoice(s);cover=requireNotNull(run{var c:CustomNoteCover?=null;s.onActivity{a->c=ViewModelProvider(a)[NotesModel::class.java].chooserCustomCover};c})
+            coverChoice(s,untouched,originalBytes);cover=requireNotNull(run{var c:CustomNoteCover?=null;s.onActivity{a->c=ViewModelProvider(a)[NotesModel::class.java].chooserCustomCover};c})
             assertEquals(691,cover.width);assertEquals(768,cover.height);assertEquals(coverSHA,sha(cover.bytes()))
             File(dir,"diagnostic-catalog-cover-source.png").writeBytes(cover.bytes())
             action("editor-art-apply");await("editor-title")

@@ -35,6 +35,12 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.roundToInt
 
+/** A native inspector action always edits the latest actual input
+ * settings. Rapid independent controls must not replace a sibling field
+ * with its older composed snapshot. */
+internal fun updatePaperStylusField(engine:DrawingEngine,change:(AdvancedInputSettings)->AdvancedInputSettings):Boolean=
+    engine.setAdvancedInputSettings(change(engine.advancedInputSettings))
+
 @Composable internal fun PaperAdvancedStylusWorkspace(engine:DrawingEngine,dark:Boolean,revision:Int,onMutation:()->Unit,
     onPage:(AdvancedDrawingPage)->Unit,onClose:()->Unit,onPortraitTool:(String)->Unit,onSave:()->Unit,onFullControls:()->Unit,modifier:Modifier=Modifier){
     val context=LocalContext.current
@@ -46,9 +52,9 @@ import kotlin.math.roundToInt
     var zoom by rememberSaveable{mutableFloatStateOf(1f)}
     var focus by rememberSaveable{mutableStateOf(false)}
     var status by remember{mutableStateOf<String?>(null)}
-    fun update(next:AdvancedInputSettings){
+    fun update(change:(AdvancedInputSettings)->AdvancedInputSettings){
         engine.clearReportedError()
-        if(engine.setAdvancedInputSettings(next)){onMutation();status=null}
+        if(updatePaperStylusField(engine,change)){onMutation();status=null}
         else status=engine.lastError?:"Input setting not supported."
     }
     val rail:(String)->Unit={id->paperStaticToolRailAction(id,onClose,onPage,onPortraitTool){dialog="pages"}}
@@ -58,30 +64,30 @@ import kotlin.math.roundToInt
             {dialog="pages"},onSave),modifier){pp,regular->
         PaperAdvancedStaticSplit(pp,regular,"brush",rail,focused=focus,main={
             PaperStylusPanel(pp,regular,engine.document,settings,zoom,revision,
-                onCurve={curve->update(settings.copy(pressureCurve=curve))})
+                onCurve={curve->update{current->current.copy(pressureCurve=curve)}})
         },inspector={
             PaperAdvancedSegment(pp,listOf("pen" to "Stylus","gestures" to "Gestures"),tab,"advanced-stylus-tab"){tab=it}
             Spacer(Modifier.height(8.dp))
             if(tab=="pen"){
-                PaperAdvancedToggle(pp,"Pressure sensitivity",settings.pressureEnabled!=false,"paper-stylus-pressure-enabled"){update(settings.copy(pressureEnabled=it))}
-                PaperAdvancedToggle(pp,"Tilt shading",settings.tiltEnabled!=false,"advanced-stylus-tilt-enabled"){update(settings.copy(tiltEnabled=it))}
-                PaperAdvancedToggle(pp,"Palm rejection",settings.palmRejection,"advanced-stylus-palm-rejection"){update(settings.copy(palmRejection=it))}
+                PaperAdvancedToggle(pp,"Pressure sensitivity",settings.pressureEnabled!=false,"paper-stylus-pressure-enabled"){value->update{current->current.copy(pressureEnabled=value)}}
+                PaperAdvancedToggle(pp,"Tilt shading",settings.tiltEnabled!=false,"advanced-stylus-tilt-enabled"){value->update{current->current.copy(tiltEnabled=value)}}
+                PaperAdvancedToggle(pp,"Palm rejection",settings.palmRejection,"advanced-stylus-palm-rejection"){value->update{current->current.copy(palmRejection=value)}}
                 PaperAdvancedChoice(pp,"Double tap",settings.pencilDoubleTap?:"none",listOf("none" to "None","eraser" to "Eraser","undo" to "Undo","redo" to "Redo"),
-                    "paper-stylus-double-tap"){update(settings.copy(pencilDoubleTap=it))}
+                    "paper-stylus-double-tap"){value->update{current->current.copy(pencilDoubleTap=value)}}
                 PaperAdvancedChoice(pp,"Drawing hand",settings.drawingHand?:"right",listOf("right" to "Right","left" to "Left"),
-                    "paper-stylus-drawing-hand"){update(settings.copy(drawingHand=it))}
+                    "paper-stylus-drawing-hand"){value->update{current->current.copy(drawingHand=value)}}
                 PaperText("Double tap needs a compatible stylus event. Touch gestures are available separately.",pp,11.5f,color=pp.secondary,maxLines=3)
             }else{
                 PaperAdvancedChoice(pp,"Two-finger tap",settings.twoFingerTap,listOf("none" to "None","undo" to "Undo","redo" to "Redo","fit" to "Fit canvas"),
-                    "advanced-stylus-two-tap"){update(settings.copy(twoFingerTap=it))}
-                PaperAdvancedToggle(pp,"Finger drawing",settings.fingerDrawing,"advanced-stylus-finger-drawing"){update(settings.copy(fingerDrawing=it))}
-                PaperAdvancedToggle(pp,"Two-finger pan",settings.twoFingerPan,"advanced-stylus-two-finger-pan"){update(settings.copy(twoFingerPan=it))}
-                PaperAdvancedToggle(pp,"Pinch zoom",settings.pinchZoom,"advanced-stylus-pinch"){update(settings.copy(pinchZoom=it))}
-                PaperAdvancedToggle(pp,"Canvas rotation",settings.twoFingerRotate,"advanced-stylus-rotate"){update(settings.copy(twoFingerRotate=it))}
+                    "advanced-stylus-two-tap"){value->update{current->current.copy(twoFingerTap=value)}}
+                PaperAdvancedToggle(pp,"Finger drawing",settings.fingerDrawing,"advanced-stylus-finger-drawing"){value->update{current->current.copy(fingerDrawing=value)}}
+                PaperAdvancedToggle(pp,"Two-finger pan",settings.twoFingerPan,"advanced-stylus-two-finger-pan"){value->update{current->current.copy(twoFingerPan=value)}}
+                PaperAdvancedToggle(pp,"Pinch zoom",settings.pinchZoom,"advanced-stylus-pinch"){value->update{current->current.copy(pinchZoom=value)}}
+                PaperAdvancedToggle(pp,"Canvas rotation",settings.twoFingerRotate,"advanced-stylus-rotate"){value->update{current->current.copy(twoFingerRotate=value)}}
                 PaperAdvancedChoice(pp,"Three-finger tap",settings.threeFingerTap,listOf("none" to "None","undo" to "Undo","redo" to "Redo","fit" to "Fit canvas"),
-                    "advanced-stylus-three-tap"){update(settings.copy(threeFingerTap=it))}
+                    "advanced-stylus-three-tap"){value->update{current->current.copy(threeFingerTap=value)}}
                 PaperAdvancedChoice(pp,"Three-finger swipe",settings.threeFingerSwipe?:"none",listOf("none" to "None","undo" to "Undo","redo" to "Redo","switch-tool" to "Switch tool"),
-                    "advanced-stylus-three-swipe"){update(settings.copy(threeFingerSwipe=it))}
+                    "advanced-stylus-three-swipe"){value->update{current->current.copy(threeFingerSwipe=value)}}
             }
             status?.let{PaperText(it,pp,11.5f,color=pp.destructive,maxLines=3)}
         })

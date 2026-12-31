@@ -585,6 +585,49 @@ enum NotesPersistence {
         return try operation()
     }
 }
+enum PaperNotebookExportError:Error,Equatable,LocalizedError,Sendable {
+    case noSavedNotebook
+    var errorDescription:String? {
+        "No saved notebook file exists yet. Save a note or folder first."
+    }
+}
+
+/// A fresh deliberate tap owns preparation, the actual native exporter, and
+/// optional readback. Old callbacks cannot complete or dismiss a newer copy.
+struct PaperNotebookExportLifecycle:Equatable,Sendable {
+    enum Phase:Equatable,Sendable{case idle,preparing(UUID),presenting(UUID),verifying(UUID)}
+    private(set) var phase:Phase = .idle
+    private(set) var actionOwner=UUID()
+    mutating func begin(renderedOwner:UUID)->UUID?{
+        guard phase == .idle,actionOwner==renderedOwner else{return nil}
+        let id=UUID();phase = .preparing(id);actionOwner=UUID();return id
+    }
+    mutating func prepared(_ id:UUID)->Bool{
+        guard phase == .preparing(id) else{return false};phase = .presenting(id);return true
+    }
+    mutating func verify(_ id:UUID)->Bool{
+        guard phase == .presenting(id) else{return false};phase = .verifying(id);return true
+    }
+    mutating func finish(_ expected:Phase)->Bool{
+        guard expected != .idle,phase==expected else{return false}
+        phase = .idle;actionOwner=UUID();return true
+    }
+    mutating func invalidate(){phase = .idle;actionOwner=UUID()}
+}
+
+/// Read only the actual selected output URL after the caller obtains
+/// security-scoped access and file coordination. No external write/delete
+/// or claim of verification without exact size and byte equality.
+enum PaperNotebookCopyVerification:Equatable,Sendable{case verified,different,unavailable}
+func inspectPaperNotebookCopy(at url:URL,expected:Data)throws->PaperNotebookCopyVerification {
+    guard !expected.isEmpty else{throw NotesError.invalidMetadata}
+    guard let current=try readPrivateRegularFile(url,maximumBytes:expected.count) else{return .unavailable}
+    return current==expected ? .verified:.different
+}
+func verifyPaperNotebookCopy(at url:URL,expected:Data)throws->Bool {
+    try inspectPaperNotebookCopy(at:url,expected:expected) == .verified
+}
+
 /// Highest understood schema; documents without Paper metadata still write v6.
 let notebookReadSchemaVersion=11
 struct FileNotesStore: Sendable {
@@ -634,6 +677,18 @@ struct FileNotesStore: Sendable {
             return NotesSnapshot(notes: [], folders: NoteFolder.starters)
         }
         return try decodeSnapshot(data)
+    }
+
+    /// Exact validated file bytes acquired inside the same local persistence
+    /// lock as writes. The caller supplies its existing explicit export bound
+    /// (not a new reading or writing limit for stored user notebooks).
+    func validatedExportBytes(expected:NotesSnapshot,maximumBytes:Int)throws->Data{
+        try NotesPersistence.transaction{
+            guard maximumBytes>0 else{throw NotesError.invalidMetadata}
+            guard let bytes=try readPrivateRegularFile(url,maximumBytes:maximumBytes) else{throw PaperNotebookExportError.noSavedNotebook}
+            guard try decodeSnapshot(bytes)==expected else{throw NotesError.changedOnDisk}
+            return bytes
+        }
     }
 
     private func decodeSnapshot(_ data: Data) throws -> NotesSnapshot {

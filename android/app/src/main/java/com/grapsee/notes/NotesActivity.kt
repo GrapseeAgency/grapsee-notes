@@ -538,7 +538,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private var activeRecoveryPaused=false
     private var activeRecoveryLater=false
     private var activeRecoveryReviewRequest:Any?=null
-    internal var activeRecoveryRead by mutableStateOf<ActiveRecoveryRead>(ActiveRecoveryRead.Loading);private set
+    internal var activeRecoveryRead by activeRecoveryReadState();private set
     internal var activeRecoveryPrompt by mutableStateOf<ActiveRecoveryPrompt?>(null);private set
     internal var activeEditorRecoveryStatus by mutableStateOf<ActiveEditorRecoveryStatus>(ActiveEditorRecoveryStatus.Idle);private set
     internal var activeRecoveryLastDurable by mutableStateOf<ActiveDraftRecovery?>(null);private set

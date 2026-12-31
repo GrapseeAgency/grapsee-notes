@@ -166,14 +166,18 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     // The placeholder has exactly one native marker; a second TestTag on
     // the same semantic node can mask the actual hidden-cover state.
     val marker=if(hidden)"paper-cover-none-preview"else tag
-    val actualModifier=modifier.clip(RoundedCornerShape(11.dp)).let{if(marker!=null)it.testTag(marker)else it}
+    val clipped=modifier.clip(RoundedCornerShape(11.dp))
+    val actualModifier=clipped.let{if(marker!=null)it.testTag(marker)else it}
     if(hidden)Box(actualModifier.background(p.fill),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){GrapseePaperIcon("CircleSlash",null,Modifier.size(26.dp),tint=p.muted);PaperText("No cover",p,12.5f,color=p.secondary)}}
-    else if(custom!=null)CustomNoteCoverImage(custom,p.dark,actualModifier,"Chosen photo",actualTag=tag)
+    // The decoder owns the one marker on its actual loaded Image. Do
+    // not duplicate it on the enclosing Box or identify a placeholder
+    // as a successfully rendered cover.
+    else if(custom!=null)CustomNoteCoverImage(custom,p.dark,clipped,"Chosen photo",actualTag=tag)
     else if(paper!=null){val resource=when{!bookPreview&&paper==5->if(p.dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l;!bookPreview&&paper==6->if(p.dark)R.drawable.paper_crop1d else R.drawable.paper_crop1l;else->paperCoverResource(paper,p.dark)};if(resource!=null)Image(painterResource(resource),paperCoverNames.getOrNull(paper),actualModifier,contentScale=ContentScale.Crop,alpha=if(p.dark&&paper !in 5..6).87f else 1f)}
-    else if(legacy!=null)NoteCoverImage(legacy,p.dark,actualModifier,actualTag=tag)
+    else if(legacy!=null)NoteCoverImage(legacy,p.dark,clipped,actualTag=tag)
     else Box(actualModifier.background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText","Automatic cover",Modifier.size(40.dp),tint=p.action)}
 }
-@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onBrowseCatalog:()->Unit,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
+@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onBrowseCatalog:()->Unit,ownerCurrent:()->Boolean,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
     var paper by rememberSaveable(d.draftId){mutableStateOf(d.paperCoverIndex.takeIf{m.chooserCustomCover==null})}
     var legacy by rememberSaveable(d.draftId){mutableStateOf(d.artIndex.takeIf{m.chooserCustomCover==null})}
     var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(m.chooserCustomCover!=null)2 else if(d.hideCover==true)3 else if(d.customCover!=null)1 else 0)}
@@ -192,7 +196,12 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     val measured=paperMeasuredShelfOptics()
     val actionsEnabled=!m.busy&&!m.customCoverImportBusy
     PaperFullPageDialog(p,onCancel,flatSystemChrome=true){PaperPortraitPage(p,"note-cover-chooser"){
-        PaperPageHeader(p,"Choose cover",onCancel){PaperTextAction(p,"Apply","editor-art-apply",enabled){failed=!onApply(paper,legacy,custom,mode==3)}}
+        PaperPageHeader(p,"Choose cover",onCancel){PaperTextAction(p,"Apply","editor-art-apply",enabled){
+            // An old rendered Apply after cancellation/catalogue return/
+            // recreation is not a failure of this actual new chooser.
+            // Only the exact live owner can change its local error state.
+            if(ownerCurrent())failed=!onApply(paper,legacy,custom,mode==3)
+        }}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=if(measured)20.dp else 22.dp),horizontalAlignment=Alignment.CenterHorizontally){
             item("preview"){
                 Spacer(Modifier.height(17.dp))

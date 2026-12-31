@@ -379,6 +379,20 @@ def pack(d):
         captures[name]=app_capture(d,name)
     return dict(packSHA256=PACK_SHA,manifestSHA256=MANIFEST_SHA,selectedNativeInputs=clicked,portableSticker=PACK_STICKER[1],portableFolder=PACK_FOLDER[1],notebookStableOnPackRemovalSHA256=sha(saved_bytes),captures=captures)
 
+def actual_loaded_cover_preview(d):
+    path=d/"diagnostic-catalog-cover-preview-second-loaded.json";v=j(path)
+    require(set(v)=={"actualCount","actualNodes","actualRootPackage","actualDraftId","actualCandidateRevision","actualCandidateSHA256"} and type(v["actualCount"]) is int and v["actualCount"]==1 and v["actualRootPackage"]=="com.grapsee.notes" and isinstance(v["actualDraftId"],str) and re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",v["actualDraftId"]) and type(v["actualCandidateRevision"]) is int and v["actualCandidateRevision"]>0 and v["actualCandidateSHA256"]==COVER[1],"Actual current selected single cover preview/draft/source proof invalid")
+    require(isinstance(v["actualNodes"],list) and len(v["actualNodes"])==1,"Actual unique native loaded image absent");n=v["actualNodes"][0]
+    require(set(n)=={"actualNodeId","actualBoundsInRoot","actualBoundsInWindow","actualSemanticWidth","actualSemanticHeight","actualDisplayed","actualContentDescription"} and type(n["actualNodeId"]) is int and n["actualNodeId"]>0 and n["actualDisplayed"] is True and n["actualContentDescription"]==["Chosen photo"] and all(type(n[k]) is int and n[k]>0 for k in ("actualSemanticWidth","actualSemanticHeight")),"Actual loaded native Image identity or description differs")
+    rect=r"Rect[.]fromLTRB\((-?[0-9]+(?:[.][0-9]+)?),\s*(-?[0-9]+(?:[.][0-9]+)?),\s*(-?[0-9]+(?:[.][0-9]+)?),\s*(-?[0-9]+(?:[.][0-9]+)?)\)"
+    for key in ("actualBoundsInRoot","actualBoundsInWindow"):
+        m=re.fullmatch(rect,n[key]);require(m,"Actual semantic loaded preview bounds absent");x,y,w,h=map(float,m.groups());require(w-x>=n["actualSemanticWidth"]-1 and h-y>=n["actualSemanticHeight"]-1,"Actual loaded cover preview bounds clipped")
+    name="catalog-cover-second-loaded";hier=raw(d/("diagnostic-system-"+name+".txt"));pending=raw(d/"diagnostic-system-catalog-cover-pending.txt")
+    require("Could not apply this cover. Your choices are kept." not in hier and "Could not apply this cover. Your choices are kept." not in pending,"Actual obsolete cover callback published false current error")
+    matches=[m for row in hier.splitlines() if (m:=re.search(r" desc=Chosen photo bounds=\[(\d+),(\d+)\]\[(\d+),(\d+)\] visible=true(?: |$)",row))]
+    require(len(matches)==1,"Actual unique visible native Chosen photo hierarchy absent");x,y,right,bottom=map(int,matches[0].groups());require(0<=x<right<=891 and 0<=y<bottom<=1980 and abs((right-x)-n["actualSemanticWidth"])<=2 and abs((bottom-y)-n["actualSemanticHeight"])<=2,"Actual physical loaded native photo clipped/size mismatch")
+    return dict(actualNativeNode=n["actualNodeId"],actualCandidateRevision=v["actualCandidateRevision"],actualSourceSHA256=v["actualCandidateSHA256"],actualPhysicalBounds=[x,y,right,bottom],actualDiagnosticSHA256=sha(b(path)),capture=app_capture(d,name))
+
 def appearance(d):
     expected=j(d/"diagnostic-catalog-appearance-integrity.json")
     require(expected.get("folderId")=="work" and expected.get("folderArtID")==FOLDER[0] and expected.get("folderSHA256")==FOLDER[1] and type(expected.get("folderIcon")) is int and 0<=expected["folderIcon"]<=13 and expected.get("noteId")==NOTE and expected.get("coverArtID")==COVER[0] and expected.get("coverSHA256")==COVER[1] and expected.get("coverHidden") is True and expected.get("folderArtworkRemoved") is True,"Actual precise folder/cover/note identities missing")
@@ -449,6 +463,7 @@ def seal(root,revision,appearance_only=False):
             if kind=="appearance":
                 result["actualCoverListBrowse"]=actual_cover_browse(d)
                 result["actualAppearanceCatalogueSearches"]=actual_appearance_query(d)
+                result["actualSecondLoadedCoverPreview"]=actual_loaded_cover_preview(d)
             cases[name]=dict(passed=True,guest=g,native=native,result=result)
         except Exception as e:cases[name]=dict(passed=False,error=str(e));errors.append(name+": "+str(e))
     boots=[c["guest"]["bootId"] for c in cases.values() if c["passed"]]

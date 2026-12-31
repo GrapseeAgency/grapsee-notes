@@ -143,10 +143,14 @@ struct AdvancedModernWorkspace:View{
     let onNativeImport:(String)->Void
     @Environment(\.advancedLayoutVisibility) private var layout
     @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
     @State private var paperZoom=1.0
     @State private var paperFocus=false
     @State private var paperMore=false
+    @State private var presetRouteOwner=UUID()
+    @State private var presetMoreOwner:UUID?
+    @State private var presetMoreAction:(()->Void)?
     @State private var paperFullTools=false
     @State private var paperExportRequest=0
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
@@ -155,36 +159,70 @@ struct AdvancedModernWorkspace:View{
     }
     private var pageTitle:String{switch page{case .stylus:return "Stylus & Gesture Settings";case .animation:return "11.18 Animation & Timeline";case .importExport:return "11.19 Import & Export Studio";case .presets:return "11.20 Custom Tool Presets";default:return page.title}}
     var body:some View{
-        if paper{paperPage}else{legacyPage}
+        Group{if paper{paperPage}else{legacyPage}}
+            .onChange(of:page){_ in resetPresetRoute()}
+            .onDisappear{resetPresetRoute()}
+    }
+    private func resetPresetRoute(){
+        presetRouteOwner=UUID()
+        if presetMoreOwner != nil{presetMoreOwner=nil;presetMoreAction=nil;paperMore=false}
+    }
+    private func currentPresetRoute(_ owner:UUID)->Bool{paper && page == .presets && presetRouteOwner==owner}
+    private func presetRoute(_ owner:UUID,_ action:()->Void){
+        if !paper || page != .presets || currentPresetRoute(owner){action()}
     }
     private var legacyPage:some View{
         VStack(spacing:metrics.gap){header;HStack(spacing:metrics.gap){if layout.left{ModernStudioRail(page:page,metrics:metrics,onPageChange:onPageChange,onClose:onClose).frame(width:max(66,metrics.x(99)))};pageBody.frame(maxWidth:.infinity,maxHeight:.infinity)}.padding(.horizontal,metrics.edge).frame(maxHeight:.infinity)}
             .padding(.bottom,metrics.edge).background(modern.background.ignoresSafeArea()).foregroundStyle(modern.ink).tint(modern.accent)
     }
     private var paperPage:some View{
-        VStack(spacing:0){
+        let owner=presetRouteOwner
+        return VStack(spacing:0){
             PaperAdvancedHeader(title:paperTitle,zoom:$paperZoom,focus:$paperFocus,
-                canUndo:engine.canUndo,canRedo:engine.canRedo,undo:{_ = engine.undo()},redo:{_ = engine.redo()},
-                onClose:onClose,onLayers:{onPageChange(.layers)},onExport:{if page == .importExport{paperFocus=false;paperExportRequest+=1}else{onPageChange(.importExport)}},onMore:{paperMore=true},onSave:onSave)
+                canUndo:engine.canUndo,canRedo:engine.canRedo,undo:{presetRoute(owner){protectPresetPreview{_ = engine.undo()}}},redo:{presetRoute(owner){protectPresetPreview{_ = engine.redo()}}},
+                onClose:{presetRoute(owner,onClose)},onLayers:{presetRoute(owner){onPageChange(.layers)}},onExport:{presetRoute(owner){if page == .importExport{paperFocus=false;paperExportRequest+=1}else{onPageChange(.importExport)}}},onMore:{presetRoute(owner,openPaperMore)},onSave:{presetRoute(owner,onSave)})
             Group{if paperFullTools{PaperModernZoom(value:paperZoom){pageBody}}else{pageBody}}.frame(maxWidth:.infinity,maxHeight:.infinity)
                 .environment(\.advancedLayoutVisibility,paperFocus ? .init(left:false,right:false,bottom:layout.bottom,guides:layout.guides):layout)
-        }.background(p.background).sheet(isPresented:$paperMore){
+        }.background(p.background).sheet(isPresented:$paperMore,onDismiss:finishPresetMore){
+            let owner=presetMoreOwner
             NavigationStack{
                 ScrollView{
                     VStack(alignment:.leading,spacing:8){
                         Button(paperFullTools ? "Return to Paper layout":"Open full workspace tools"){
-                            paperFullTools.toggle();paperFocus=false;paperMore=false
+                            closePaperMore(owner:owner){protectPresetPreview{paperFullTools.toggle();paperFocus=false}}
                         }.frame(minHeight:44).accessibilityIdentifier("paper-modern-full-tools")
-                        Button("Fit preview"){paperZoom=1;paperMore=false}.frame(minHeight:44)
+                        Button("Fit preview"){closePaperMore(owner:owner){paperZoom=1}}.frame(minHeight:44)
                         ForEach(AdvancedDrawingWorkspace.availablePages,id:\.rawValue){route in
-                            Button(route.title){paperMore=false;onPageChange(route)}.frame(minHeight:44)
+                            Button(route.title){closePaperMore(owner:owner){onPageChange(route)}}.frame(minHeight:44)
                         }
                     }.padding(20).frame(maxWidth:.infinity,alignment:.leading)
                 }.navigationTitle("Drawing tools").navigationBarTitleDisplayMode(.inline)
-                    .toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){paperMore=false}}}
+                    .toolbar{ToolbarItem(placement:.cancellationAction){Button("Done"){closePaperMore(owner:owner)}}}
                     .background(p.background)
             }.tint(p.action)
         }
+    }
+    private func openPaperMore(){
+        if paper,page == .presets{
+            guard presetMoreOwner==nil else{return}
+            presetMoreOwner=UUID();presetMoreAction=nil
+        }
+        paperMore=true
+    }
+    private func closePaperMore(owner:UUID?,action:(()->Void)?=nil){
+        if paper,page == .presets{
+            guard paperMore,let owner,presetMoreOwner==owner else{return}
+            let routeOwner=presetRouteOwner
+            presetMoreAction={guard currentPresetRoute(routeOwner) else{return};action?()};paperMore=false
+        }else{paperMore=false;action?()}
+    }
+    private func finishPresetMore(){
+        guard presetMoreOwner != nil else{return}
+        let action=presetMoreAction;presetMoreOwner=nil;presetMoreAction=nil
+        action?()
+    }
+    private func protectPresetPreview(_ action:@escaping()->Void){
+        if paper,page == .presets,let previewExitGate{previewExitGate.request(action)}else{action()}
     }
     private var header:some View{
         HStack(spacing:metrics.gap){
@@ -205,7 +243,9 @@ struct AdvancedModernWorkspace:View{
         case .stylus:AdvancedStylusWorkspace(engine:$engine,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onPaperMore:{paperMore=true},paperZoom:paperZoom,paperFullTools:paperFullTools)
         case .animation:AdvancedAnimationWorkspace(engine:$engine,metrics:metrics,onPageChange:onPageChange,onClose:onClose,onPaperMore:{paperMore=true},paperZoom:paperZoom,paperFullTools:paperFullTools)
         case .importExport:AdvancedImportExportWorkspace(engine:$engine,metrics:metrics,onPageChange:onPageChange,onNativeImport:onNativeImport,onClose:onClose,onPaperMore:{paperMore=true},paperZoom:paperZoom,paperFullTools:paperFullTools,paperExportRequest:paperExportRequest)
-        case .presets:AdvancedPresetsWorkspace(engine:$engine,metrics:metrics,onPageChange:onPageChange,onSave:onSave,onClose:onClose,onPaperMore:{paperMore=true},paperZoom:paperZoom,paperFullTools:paperFullTools)
+        case .presets:
+            let owner=presetRouteOwner
+            AdvancedPresetsWorkspace(engine:$engine,metrics:metrics,onPageChange:{route in presetRoute(owner){onPageChange(route)}},onSave:{presetRoute(owner,onSave)},onClose:{presetRoute(owner,onClose)},onPaperMore:{presetRoute(owner,openPaperMore)},paperZoom:paperZoom,paperFullTools:paperFullTools)
         default:ModernStudioButton(title:"Back to Drawing Studio",icon:"arrow.left",metrics:metrics,id:"advanced-modern-back",action:onClose)
         }
     }

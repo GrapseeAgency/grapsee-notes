@@ -91,6 +91,24 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed)
         XCTAssertEqual(field.value as? String,value)
     }
+    private func exactArchiveInput(_ value:String){
+        let id="paper-archive-search",field=tap(id)
+        field.typeText(value)
+        // The actual Dark run observed a transient partial UIKit value after
+        // the same real typeText. Keep the exact literal and actual keyboard
+        // submission; wait only for the live native field to commit it.
+        let ready=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            self.app.state == .runningForeground && field.exists && field.isEnabled &&
+              (field.value as? String)?.utf16.elementsEqual(value.utf16)==true && self.app.keyboards.firstMatch.exists
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:15),.completed,"Actual exact typed archive query before native Return")
+        XCTAssertEqual(Array((field.value as? String ?? "").utf16),Array(value.utf16))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        field.typeText("\n")
+        let hidden=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[hidden],timeout:20),.completed)
+        XCTAssertEqual(Array((field.value as? String ?? "").utf16),Array(value.utf16))
+    }
     private func fullText(_ label:String,inside viewport:CGRect?=nil)->Bool{
         let item=app.staticTexts[label].firstMatch
         return full(item,inside:viewport,hit:false)
@@ -288,13 +306,13 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         wait("paper-archived-"+uuid(41));XCTAssertFalse(el("paper-archived-"+uuid(41)).isSelected)
         action("paper-select-mode");assertActualArchiveOrder(Array(40...45))
         // Search and selected sort remain real independent filters.
-        input("paper-archive-search","Bedtime");archiveCount("1 of 6 notes");wait("paper-archived-"+uuid(41))
+        exactArchiveInput("Bedtime");archiveCount("1 of 6 notes");wait("paper-archived-"+uuid(41))
         archiveFolder("folder-travel","Travel");archiveCount("0 of 6 notes")
         XCTAssertEqual(el("paper-archive-search").value as? String,"Bedtime")
         archiveFolder("all","All folders");archiveCount("1 of 6 notes");wait("paper-archived-"+uuid(41))
         action("paper-archive-search-clear");archiveCount("6 notes");assertActualArchiveOrder(Array(40...45))
-        action("paper-organize-sort");menuText("Oldest first");assertActualArchiveOrder(Array((40...45).reversed()))
-        action("paper-organize-sort");menuText("Title A–Z");assertActualArchiveOrder([41,44,42,45,40,43])
+        action("paper-organize-sort");action("paper-organize-sort-oldest");assertActualArchiveOrder(Array((40...45).reversed()))
+        action("paper-organize-sort");action("paper-organize-sort-title");assertActualArchiveOrder([41,44,42,45,40,43])
         action("paper-organize-sort");action("paper-archive-sort-date");assertActualArchiveOrder(Array(40...45))
         XCTAssertEqual(el("paper-organize-sort").value as? String,"Date archived")
         action("paper-archive-options-"+uuid(40));menuText("Restore note");waitMissing("paper-archived-"+uuid(40))
@@ -525,6 +543,294 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("editor-cancel");wait("expanded-detail")
         evidence("actual-saved-reopen")
         proof("draft-desk-functional","Actual empty Draft widget tile opens new native editor, exact Unicode writing, explicit Save Draft, live title/word counts, real privacy opt-in and refresh, actual terminate/relaunch, preview hidden again, true Resume same body/title, actual Save removes visible draft, genuine reopened durable note. Independent actual private checkpoint/notebook identity and bytes required.")
+    }
+
+    // Separate noncanonical, fresh disposable D fixture only. Phase 1
+    // never calls terminate or relaunch: a distinct authorized host observer
+    // must verify the actual background process and durable files, then stop
+    // that exact app. Phase 2 is a separate native XCTest in the same guest.
+    private var journalOriginalTitle:String{"Journal QA original Cafe\u{0301}"}
+    private var journalOriginalBody:String{"Original field note"}
+    private var journalRecoveredTitle:String{"Journal QA recovered Cafe\u{0301} বসন্ত"}
+    private var journalRecoveredBody:String{"Recovered field\nCafe\u{0301} বসন্ত garden"}
+    private var journalBTitle:String{"Journal QA separate B"}
+    private var journalBBody:String{"Independent writing"}
+
+    private func journalWait(_ description:String,timeout:TimeInterval=30,_ predicate:@escaping ()->Bool){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in predicate()}),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:timeout),.completed,description)
+        XCTAssertTrue(predicate(),description)
+    }
+    private func journalUnique(_ id:String)->XCUIElement{
+        let q:XCUIElementQuery
+        if id=="note-title"{q=app.textFields.matching(identifier:id)}
+        else if id=="note-body"{q=app.textViews.matching(identifier:id)}
+        else{q=app.descendants(matching:.any).matching(identifier:id)}
+        journalWait("Actual unique foreground element "+id){q.count==1&&q.firstMatch.exists}
+        XCTAssertEqual(q.count,1)
+        return q.firstMatch
+    }
+    private func journalExactField(_ id:String,_ expected:String){
+        let field=journalUnique(id)
+        journalWait("Exact actual UTF16 editor field "+id){
+            guard let value=field.value as? String else{return false}
+            return value.utf16.elementsEqual(expected.utf16)
+        }
+        XCTAssertEqual(Array((field.value as? String ?? "").utf16),Array(expected.utf16))
+    }
+    private func journalAction(_ id:String){
+        let item=journalUnique(id)
+        target(id)
+        XCTAssertTrue(app.state == .runningForeground && item.isEnabled && item.isHittable)
+        item.tap()
+    }
+    private func journalInput(_ id:String,new:String,replacing old:String?=nil){
+        let field=journalUnique(id)
+        if let old{journalExactField(id,old)}
+        reveal(field)
+        XCTAssertTrue(full(field) && field.isEnabled && field.frame.width>=43.99 && field.frame.height>=43.99,id)
+        field.tap()
+        journalWait("Actual native editor keyboard"){self.app.keyboards.firstMatch.exists}
+        if let old{
+            // The existing native editor preserves insertion position; a
+            // genuine click at the far trailing edge of this single-line
+            // original positions it at its end. No model mutation.
+            let y:CGFloat=id=="note-title" ? 0.5:min(0.12,22/max(field.frame.height,1))
+            field.coordinate(withNormalizedOffset:CGVector(dx:0.95,dy:y)).tap()
+            field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count))
+        }
+        field.typeText(new);journalExactField(id,new)
+    }
+    private func journalStatus(_ value:String){
+        let item=journalUnique("editor-active-recovery-status")
+        journalWait("Actual active recovery status: "+value){item.label==value}
+        reveal(item);XCTAssertTrue(full(item,hit:false));XCTAssertEqual(item.label,value)
+    }
+    @discardableResult private func journalStage(_ phase:String,_ stage:String,foreground:Bool=true,state:String?=nil)->String?{
+        diagnosticScreen="active-recovery-"+phase+"-"+stage
+        let prefix="diagnostic-paper-active-recovery-"+phase+"-"+stage
+        var actualHierarchy:String?
+        if foreground{
+            XCTAssertEqual(app.state,.runningForeground)
+            let png=XCUIScreen.main.screenshot().pngRepresentation
+            let attachment=XCTAttachment(data:png,uniformTypeIdentifier:"public.png");attachment.name=prefix;attachment.lifetime = .keepAlways;add(attachment)
+            let observed=app.debugDescription;actualHierarchy=observed
+            let hierarchy=XCTAttachment(string:"NONCANONICAL actual foreground active-editor recovery "+phase+" "+stage+"\n"+observed)
+            hierarchy.name=prefix+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        }
+        let marker="PAPER_ACTIVE_RECOVERY_NATIVE "+phase+" "+stage+(state.map{" state="+$0} ?? "")
+        let attachment=XCTAttachment(string:marker+"\n");attachment.name=prefix+"-stage";attachment.lifetime = .keepAlways;add(attachment)
+        // Unbuffered stdout is a live readiness signal, never a substitute
+        // for the independent host's actual PID and private-file observation.
+        FileHandle.standardOutput.write(Data((marker+"\n").utf8))
+        return actualHierarchy
+    }
+    private func journalStable(_ description:String,_ predicate:()->Bool){
+        let deadline=ProcessInfo.processInfo.systemUptime+2.5
+        var samples=0
+        repeat{
+            XCTAssertTrue(predicate(),description)
+            samples+=1
+            if ProcessInfo.processInfo.systemUptime<deadline{Thread.sleep(forTimeInterval:0.15)}
+        }while ProcessInfo.processInfo.systemUptime<deadline || samples<2
+        XCTAssertGreaterThanOrEqual(samples,2)
+    }
+    private func journalActualAppPID(_ hierarchy:String)throws->Int{
+        let expression=try NSRegularExpression(pattern:#"(?m)^\s*(?:Attributes:\s*)?Application,[^\n]*?\bpid:\s*(\d+)\b"#)
+        let matches=expression.matches(in:hierarchy,range:NSRange(hierarchy.startIndex...,in:hierarchy))
+        let pids=Set(matches.compactMap{m->Int? in
+            guard let range=Range(m.range(at:1),in:hierarchy) else{return nil}
+            return Int(hierarchy[range])
+        })
+        XCTAssertEqual(pids.count,1,"One actual application PID in native foreground hierarchy")
+        let pid=try XCTUnwrap(pids.first)
+        XCTAssertGreaterThan(pid,0)
+        return pid
+    }
+    private func journalRunnerReadiness(pid:Int,state:String)throws->Data{
+        let directory=try XCTUnwrap(FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first)
+        XCTAssertEqual(Bundle.main.bundleIdentifier,"com.grapsee.notes.uitests.xctrunner","Handshake belongs only to the actual GrapseeNotesUITests runner sandbox")
+        let url=directory.appendingPathComponent("paper-active-recovery-phase1-ready.json",isDirectory:false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:url.path),"Fresh runner handshake must not preexist")
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        let data=try JSONSerialization.data(withJSONObject:["schemaVersion":1,"stage":"phase1-background-ready","appPid":pid,"state":state],options:[.sortedKeys])
+        try data.write(to:url,options:.atomic)
+        XCTAssertEqual(try Data(contentsOf:url),data)
+        let attachment=XCTAttachment(data:data,uniformTypeIdentifier:"public.json")
+        attachment.name="diagnostic-paper-active-recovery-phase1-background-ready-json";attachment.lifetime = .keepAlways;add(attachment)
+        return data
+    }
+    private func journalForegroundRoot(){
+        journalWait("Actual Home is current foreground"){
+            self.app.state == .runningForeground && self.el("new-note").exists && self.el("new-note").isHittable &&
+                !self.el("note-title").isHittable && !self.el("active-editor-recovery-offer").exists
+        }
+    }
+    private func journalReader(_ title:String){
+        journalWait("Actual exact current saved reader"){
+            self.app.state == .runningForeground && self.el("expanded-detail").exists &&
+              self.el("detail-title-resting").exists && self.el("detail-title-resting").label.utf16.elementsEqual(title.utf16) &&
+              self.el("detail-edit").isHittable && !self.el("note-title").isHittable
+        }
+        XCTAssertEqual(Array(journalUnique("detail-title-resting").label.utf16),Array(title.utf16))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+    private func journalOffer(_ action:String){
+        let owner=journalUnique("active-editor-recovery-offer")
+        XCTAssertTrue(owner.exists && !owner.frame.isEmpty)
+        let q=owner.buttons.matching(NSPredicate(format:"label == %@",action))
+        journalWait("Actual single active-editor recovery choice "+action){q.count==1&&q.firstMatch.isHittable&&q.firstMatch.isEnabled}
+        let button=q.firstMatch
+        XCTAssertTrue(full(button));XCTAssertGreaterThanOrEqual(button.frame.width,43.99);XCTAssertGreaterThanOrEqual(button.frame.height,43.99)
+        XCTAssertEqual(owner.buttons.matching(NSPredicate(format:"label == %@","Open saved note")).count,0)
+        XCTAssertEqual(owner.buttons.matching(NSPredicate(format:"label == %@","Review interrupted media")).count,0)
+    }
+    private func journalTapOffer(_ action:String){
+        journalOffer(action)
+        let owner=journalUnique("active-editor-recovery-offer")
+        let q=owner.buttons.matching(NSPredicate(format:"label == %@",action))
+        XCTAssertEqual(q.count,1);q.firstMatch.tap()
+    }
+    private func journalDesk(){
+        func activeDesk()->Bool{app.state == .runningForeground && el("paper-draft-desk").exists && el("paper-draft-desk-back").isHittable}
+        if !activeDesk(){
+            if el("expanded-detail").exists && el("paper-page-back").isHittable{journalAction("paper-page-back")}
+            if !activeDesk(){
+                journalWait("Actual root More tab"){self.app.state == .runningForeground&&self.el("more-tab").isHittable}
+                journalAction("more-tab");wait("expanded-more");journalAction("paper-more-draft-desk")
+            }
+        }
+        _=journalUnique("paper-draft-desk")
+        journalWait("Actual desk read ready"){
+            !self.el("paper-draft-desk-loading").exists && self.el("paper-draft-desk-tile").exists &&
+                self.el("paper-draft-desk-tile").isEnabled && self.el("paper-draft-desk-back").isHittable
+        }
+        journalActionTarget("paper-draft-desk-preview")
+        XCTAssertEqual(journalUnique("paper-draft-desk-preview").value as? String,"0")
+    }
+    private func journalActionTarget(_ id:String){
+        _=journalUnique(id);target(id)
+    }
+    private func journalDeskProtected(){
+        let title=journalUnique("paper-draft-desk-active-recovery-title")
+        journalWait("Actual exact recovered title in Desk"){title.label.utf16.elementsEqual(self.journalRecoveredTitle.utf16)}
+        XCTAssertEqual(Array(title.label.utf16),Array(journalRecoveredTitle.utf16))
+        XCTAssertEqual(journalUnique("paper-draft-desk-active-recovery-counts").label,"5 words · 0 attachments")
+        XCTAssertEqual(journalUnique("paper-draft-desk-active-recovery-characters").label,"\(journalRecoveredBody.count) characters")
+        XCTAssertFalse(el("paper-draft-desk-active-recovery-preview").exists)
+        XCTAssertFalse(el("paper-draft-desk-saved-title").exists)
+        XCTAssertFalse(el("paper-draft-desk-media-title").exists)
+        XCTAssertFalse(el("paper-draft-desk-resume").exists)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@",journalRecoveredBody)).count,0)
+        journalActionTarget("paper-draft-desk-review-active-recovery")
+    }
+    private func journalReopen(_ title:String,_ body:String){
+        if el("expanded-detail").exists && el("paper-page-back").isHittable{journalAction("paper-page-back")}
+        if !el("paper-all-notes").exists || !el("paper-organize-list").isHittable{
+            journalWait("Actual More root"){self.el("more-tab").isHittable}
+            journalAction("more-tab");journalAction("paper-more-all-notes")
+        }
+        _=journalUnique("paper-all-notes")
+        journalAction("paper-organize-list")
+        let row=originRow("expanded-note-",title)
+        XCTAssertTrue(row.label.contains(title));row.tap();journalReader(title)
+        journalAction("detail-edit");journalExactField("note-title",title);journalExactField("note-body",body)
+        journalAction("editor-cancel");journalReader(title)
+    }
+
+    func testActualActiveRecoveryPhase1HostTermination()throws{
+        diagnosticScreen="active-recovery-phase1"
+        journalForegroundRoot()
+        journalStable("Actual initial Home remains current before synthetic A creation"){
+            self.app.state == .runningForeground && self.el("new-note").exists && self.el("new-note").isHittable &&
+                !self.el("note-title").isHittable && !self.el("active-editor-recovery-offer").exists
+        }
+        journalStage("phase1","initial-home")
+        journalAction("new-note")
+        journalInput("note-title",new:journalOriginalTitle)
+        journalInput("note-body",new:journalOriginalBody)
+        journalAction("editor-save");journalReader(journalOriginalTitle)
+        journalStable("Actual original A saved reader remains current before editing"){
+            guard self.app.state == .runningForeground && self.el("detail-title-resting").exists &&
+                self.el("detail-title-resting").label.utf16.elementsEqual(self.journalOriginalTitle.utf16) &&
+                self.el("detail-edit").isHittable && !self.el("note-title").isHittable &&
+                !self.app.keyboards.firstMatch.exists else{return false}
+            let q=self.app.textViews.matching(identifier:"detail-rich-line-0")
+            guard q.count==1,self.full(q.firstMatch,hit:false) else{return false}
+            let owner=q.firstMatch
+            if let actual=owner.value as? String,actual.utf16.elementsEqual(self.journalOriginalBody.utf16){return true}
+            let native=owner.descendants(matching:.textView).matching(NSPredicate(format:"label == %@",self.journalOriginalBody))
+            return native.count==1 && self.full(native.firstMatch,hit:false) &&
+                native.firstMatch.label.utf16.elementsEqual(self.journalOriginalBody.utf16)
+        }
+        journalStage("phase1","A-saved")
+        journalAction("detail-edit");journalExactField("note-title",journalOriginalTitle);journalExactField("note-body",journalOriginalBody)
+        journalInput("note-title",new:journalRecoveredTitle,replacing:journalOriginalTitle)
+        journalInput("note-body",new:journalRecoveredBody,replacing:journalOriginalBody)
+        journalExactField("note-title",journalRecoveredTitle);journalExactField("note-body",journalRecoveredBody)
+        journalStatus("Recovery copy saved")
+        let actualHierarchy=try XCTUnwrap(journalStage("phase1","latest-protected"))
+        let pid=try journalActualAppPID(actualHierarchy)
+        // Native Home produces actual inactive/background lifecycle; the
+        // app remains alive until the host has observed its exact raw journal.
+        XCUIDevice.shared.press(.home)
+        journalWait("Actual background application state"){self.app.state == .runningBackground || self.app.state == .runningBackgroundSuspended}
+        let backgroundState=app.state
+        XCTAssertTrue(backgroundState == .runningBackground || backgroundState == .runningBackgroundSuspended)
+        let state=backgroundState == .runningBackground ? "runningBackground":"runningBackgroundSuspended"
+        let readiness=try journalRunnerReadiness(pid:pid,state:state)
+        journalStage("phase1","background-ready",foreground:false,state:state)
+        journalWait("Only the authorized external host may terminate this actual app",timeout:180){self.app.state == .notRunning}
+        XCTAssertEqual(app.state,.notRunning)
+        let receipt=XCTAttachment(data:readiness,uniformTypeIdentifier:"public.json")
+        receipt.name="diagnostic-paper-active-recovery-phase1-host-terminated-ready-json";receipt.lifetime = .keepAlways;add(receipt)
+        journalStage("phase1","host-terminated",foreground:false,state:"notRunning")
+    }
+
+    func testActualActiveRecoveryPhase2Resume(){
+        diagnosticScreen="active-recovery-phase2"
+        journalOffer("Later");journalOffer("Resume")
+        journalStage("phase2","startup-offer")
+        journalTapOffer("Later");journalForegroundRoot()
+        journalStage("phase2","later-home")
+        journalAction("new-note");journalInput("note-title",new:journalBTitle);journalInput("note-body",new:journalBBody)
+        journalStatus("Earlier recovery copy kept; this editor is not protected yet")
+        journalStage("phase2","B-blocked")
+        journalAction("editor-save");journalReader(journalBTitle)
+        journalStage("phase2","B-saved")
+        journalStable("Actual B reader remains current before Desk"){
+            self.app.state == .runningForeground && self.el("detail-title-resting").exists &&
+            self.el("detail-title-resting").label.utf16.elementsEqual(self.journalBTitle.utf16) &&
+            self.el("detail-edit").isHittable && !self.el("note-title").isHittable
+        }
+        journalDesk();journalDeskProtected()
+        journalStage("phase2","desk-recovery")
+        journalAction("paper-draft-desk-review-active-recovery");journalOffer("Resume")
+        journalStage("phase2","desk-offer")
+        journalTapOffer("Resume");journalExactField("note-title",journalRecoveredTitle);journalExactField("note-body",journalRecoveredBody)
+        journalStatus("Recovery copy saved")
+        journalStage("phase2","resumed-A")
+        journalStable("Actual claimed A remains exact before final Save"){
+            self.app.state == .runningForeground &&
+            (self.el("note-title").value as? String)?.utf16.elementsEqual(self.journalRecoveredTitle.utf16)==true &&
+            (self.el("note-body").value as? String)?.utf16.elementsEqual(self.journalRecoveredBody.utf16)==true &&
+            self.el("editor-active-recovery-status").label=="Recovery copy saved"
+        }
+        journalAction("editor-save");journalReader(journalRecoveredTitle)
+        journalStage("phase2","A-saved-final")
+        journalDesk()
+        journalActionTarget("paper-draft-desk-new")
+        _=journalUnique("paper-draft-desk-empty")
+        XCTAssertFalse(el("paper-draft-desk-active-recovery-title").exists)
+        XCTAssertFalse(el("paper-draft-desk-saved-title").exists)
+        XCTAssertFalse(el("paper-draft-desk-media-title").exists)
+        XCTAssertFalse(el("paper-draft-desk-review-active-recovery").exists)
+        journalStage("phase2","final-empty-desk")
+        journalAction("paper-draft-desk-back")
+        journalReopen(journalRecoveredTitle,journalRecoveredBody)
+        journalStage("phase2","reopened-A")
+        journalReopen(journalBTitle,journalBBody)
+        journalStage("phase2","reopened-B")
     }
 
     func testNativePaperSettingsJourney(){

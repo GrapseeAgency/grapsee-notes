@@ -12,11 +12,12 @@ struct PaperPreviewExitDecision {
     let message:String
     let canApply:Bool
     let canDiscard:Bool
+    let showsApply:Bool
     let apply:()->Bool
     let discard:()->Bool
     let afterAction:()->Void
-    init(title:String,message:String,canApply:Bool,canDiscard:Bool=true,apply:@escaping()->Bool,discard:@escaping()->Bool,afterAction:@escaping()->Void={}){
-        self.title=title;self.message=message;self.canApply=canApply;self.canDiscard=canDiscard
+    init(title:String,message:String,canApply:Bool,canDiscard:Bool=true,showsApply:Bool=true,apply:@escaping()->Bool,discard:@escaping()->Bool,afterAction:@escaping()->Void={}){
+        self.title=title;self.message=message;self.canApply=canApply;self.canDiscard=canDiscard;self.showsApply=showsApply
         self.apply=apply;self.discard=discard;self.afterAction=afterAction
     }
 }
@@ -28,9 +29,13 @@ final class PaperPreviewExitGate:ObservableObject {
     @Published private(set) var message=""
     @Published private(set) var canApply=false
     @Published private(set) var canDiscard=true
+    @Published private(set) var showsApply=true
+    var requestID:UUID?{pending?.id}
+    var hasPending:Bool{pending != nil}
     private var owner:UUID?
     private var proposal:(()->PaperPreviewExitDecision?)?
     private struct Pending {
+        let id=UUID()
         let owner:UUID
         let decision:PaperPreviewExitDecision
         let action:()->Void
@@ -49,7 +54,7 @@ final class PaperPreviewExitGate:ObservableObject {
         guard pending==nil else{return}
         guard let owner,let decision=proposal?() else{action();return}
         pending=Pending(owner:owner,decision:decision,action:action)
-        title=decision.title;message=decision.message;canApply=decision.canApply;canDiscard=decision.canDiscard;presented=true
+        title=decision.title;message=decision.message;canApply=decision.canApply;canDiscard=decision.canDiscard;showsApply=decision.showsApply;presented=true
     }
     // Refresh readiness only for this still-presented proposal. The original
     // exact apply/discard closure remains the final change/identity guard.
@@ -65,10 +70,17 @@ final class PaperPreviewExitGate:ObservableObject {
         canApply=latest?.canApply ?? false
     }
     func stay(){pending=nil;presented=false}
-    func finish(apply:Bool){
-        guard let request=pending,request.owner==owner else{stay();return}
-        let accepted=apply ? (canApply && request.decision.apply()):(canDiscard && request.decision.discard())
-        stay()
+    func stay(requestID:UUID?){guard let requestID,pending?.id==requestID else{return};stay()}
+    func nativeDismissed(requestID:UUID?){
+        guard let requestID,pending?.id==requestID else{return}
+        // Preserve the existing native action/dismiss ordering. The actual
+        // rendered onChange below clears only this exact proposal.
+        presented=false
+    }
+    func finish(requestID:UUID?,apply:Bool){
+        guard let requestID,let request=pending,request.id==requestID,request.owner==owner else{return}
+        let accepted=apply ? (showsApply && canApply && request.decision.apply()):(canDiscard && request.decision.discard())
+        stay(requestID:requestID)
         if accepted{
             request.action()
             // Apply and a deferred Undo may coalesce into the same SwiftUI
@@ -118,7 +130,8 @@ struct AdvancedDrawingWorkspace: View {
     }
 
     var body: some View {
-        VStack(spacing:0){
+        let requestID=previewExitGate.requestID
+        return VStack(spacing:0){
             if activeLayout != nil{
                 HStack{Text("Custom workspace layout").font(.caption).lineLimit(1);Spacer();Button("Restore default layout"){protectingPaperPreview{_ = engine.clearAdvancedLayoutPreset()}}.font(.caption.weight(.semibold)).padding(6).modifier(AdvancedPlate(radius:7)) .accessibilityIdentifier("advanced-layout-restore")}.padding(5)
             }
@@ -154,17 +167,21 @@ struct AdvancedDrawingWorkspace: View {
         // identities of its Back, Save, inspector and canvas descendants.
         .accessibilityElement(children:.contain)
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
-        .confirmationDialog(previewExitGate.title,isPresented:$previewExitGate.presented,titleVisibility:.visible){
+        .confirmationDialog(previewExitGate.title,isPresented:Binding(get:{previewExitGate.presented && previewExitGate.requestID==requestID},set:{shown in if !shown{previewExitGate.nativeDismissed(requestID:requestID)}}),titleVisibility:.visible){
             if previewExitGate.canDiscard{
-                Button("Apply & continue"){previewExitGate.finish(apply:true)}.disabled(!previewExitGate.canApply)
-                    .accessibilityIdentifier("paper-preview-apply-continue")
-                Button("Discard preview",role:.destructive){previewExitGate.finish(apply:false)}
+                if previewExitGate.showsApply{
+                    Button("Apply & continue"){previewExitGate.finish(requestID:requestID,apply:true)}.disabled(!previewExitGate.canApply)
+                        .accessibilityIdentifier("paper-preview-apply-continue")
+                }
+                Button("Discard preview",role:.destructive){previewExitGate.finish(requestID:requestID,apply:false)}
                     .accessibilityIdentifier("paper-preview-discard")
             }
-            Button("Stay here",role:.cancel){previewExitGate.stay()}
+            Button("Stay here",role:.cancel){previewExitGate.stay(requestID:requestID)}
                 .accessibilityIdentifier("paper-preview-stay")
         }message:{Text(previewExitGate.message)}
-        .onChange(of:previewExitGate.presented){shown in if !shown{previewExitGate.stay()}}
+        .onChange(of:previewExitGate.presented){shown in
+            if !shown && !previewExitGate.presented{previewExitGate.stay(requestID:requestID)}
+        }
     }
 
     private func referenceWidth(_ value:AdvancedDrawingPage)->CGFloat{

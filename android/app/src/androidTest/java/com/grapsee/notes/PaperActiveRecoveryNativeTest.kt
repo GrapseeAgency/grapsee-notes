@@ -26,6 +26,46 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
+/** Test-only pre-action snapshot of the actual displayed authorization.
+ * Called inside ActivityScenario.onActivity, never mutates model or storage.
+ * The external diagnostic is retained even when a current owner assertion
+ * fails; only the original genuine physical UI action can mutate the app. */
+internal fun actualRecoveryPreActionReadProof(model:NotesModel,expected:ActiveDraftRecovery,
+    disk:ActiveDraftRecovery?,action:String,raw:Map<String,ByteArray?>,output:File){
+    require(action in setOf("resume","discard"))
+    val shown=model.activeRecoveryPrompt?.shown as? ActiveRecoveryRead.Available
+    val current=model.activeRecoveryRead as? ActiveRecoveryRead.Available
+    val snapshot=JSONObject().put("schemaVersion",1).put("action",action).put("pid",Process.myPid())
+        .put("actualPromptAvailable",shown!=null).put("actualReadAvailable",current!=null)
+        .put("actualSameReferentialRead",shown!=null&&shown===model.activeRecoveryRead)
+        .put("actualCurrentDeskRoute",model.expandedDestination==ExpandedDestination.DraftDesk)
+        .put("actualReadyForAction",model.readable&&!model.busy&&model.draft==null&&!model.showRecoveryPrompt&&model.drawingSession==null)
+        .put("actualPromptRecordMatchesExpected",shown?.record==expected)
+        .put("actualCurrentRecordMatchesExpected",current?.record==expected)
+        .put("actualDiskRecordMatchesExpected",disk==expected)
+        .put("actualNotebookStatus",shown?.notebookStatus?.name?:JSONObject.NULL)
+        .put("actualCanResume",shown?.canResume?:JSONObject.NULL)
+        .put("actualExactCheckpointBase",shown?.exactCheckpointBase?:JSONObject.NULL)
+        .put("actualSameEditorCheckpointOwners",shown?.sameEditorCheckpointOwners?:JSONObject.NULL)
+        .put("sessionId",shown?.record?.sessionId?:JSONObject.NULL)
+        .put("sequence",shown?.record?.sequence?:JSONObject.NULL)
+        .put("draftId",shown?.record?.draft?.draftId?:JSONObject.NULL)
+        .put("privateSHA256",JSONObject().also{hashes->
+            for(key in listOf("notebook","journal","explicit","media")){
+                val bytes=raw[key]
+                hashes.put(key,bytes?.let{MessageDigest.getInstance("SHA-256").digest(it).joinToString(""){b->"%02x".format(b.toInt() and 255)}}?:JSONObject.NULL)
+            }
+        })
+    output.writeText(snapshot.toString())
+    assertTrue("Actual current displayed Available must be the exact live referential read; inspect "+output.name,
+        shown!=null&&current!=null&&shown===current)
+    assertTrue(snapshot.getBoolean("actualCurrentDeskRoute"));assertTrue(snapshot.getBoolean("actualReadyForAction"))
+    assertEquals(expected,shown?.record);assertEquals(expected,current?.record);assertEquals(expected,disk)
+    assertEquals(if(action=="resume")ActiveDraftRecoveryBaseStatus.EDITABLE else ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED,shown?.notebookStatus)
+    assertEquals(action=="resume",shown?.canResume)
+    assertEquals(true,shown?.exactCheckpointBase);assertEquals(true,shown?.sameEditorCheckpointOwners)
+}
+
 /** Actual disposable API35 two-process recovery journey. Phase one is
  * intentionally killed by the host while the actual Activity is stopped and
  * the latest durable private checkpoint is independently observable. A normal
@@ -345,7 +385,18 @@ class PaperActiveRecoveryNativeTest {
             target("paper-draft-desk-active-review");tap("paper-draft-desk-active-review")
             exactText("active-recovery-title",interruptedTitle);target("active-recovery-resume")
             screen.waitUntil(30000){model(s){m->(m.activeRecoveryPrompt?.shown as? ActiveRecoveryRead.Available)?.let{it.record==interrupted&&it.canResume}==true}}
-            tap("active-recovery-resume");await("editor-title");idle(s)
+            // Only the current Desk Review incarnation may authorize the
+            // existing genuine native Resume touch. Capture actual identity
+            // rather than confusing a structurally equal older read for it.
+            target("active-recovery-resume")
+            assertArrayEquals(bRaw,notebook.readBytes());assertArrayEquals(originalJournal,journal.readBytes());noOtherCheckpoint()
+            val preResumeRaw=mapOf("notebook" to notebook.readBytes(),"journal" to journal.readBytes(),
+                "explicit" to explicit.takeIf(File::isFile)?.readBytes(),"media" to media.takeIf(File::isFile)?.readBytes())
+            val onDisk=actualJournal()
+            model(s){m->actualRecoveryPreActionReadProof(m,interrupted,onDisk,"resume",preResumeRaw,File(dir,"phase2-pre-resume-read-identity.json"))}
+            assertArrayEquals(bRaw,notebook.readBytes());assertArrayEquals(originalJournal,journal.readBytes());noOtherCheckpoint()
+            stage("touch active-recovery-resume");node("active-recovery-resume").performTouchInput{click()}
+            await("editor-title");idle(s)
             val resumed=requireNotNull(model(s){it.draft});assertEquals(interrupted.draft,resumed)
             node("editor-title").assertTextContains(interruptedTitle);node("editor-body").assertTextContains(latestBody)
             val claimed=requireNotNull(actualJournal());assertNotEquals(interrupted.sessionId,claimed.sessionId)

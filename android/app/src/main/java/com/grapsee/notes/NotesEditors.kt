@@ -1415,7 +1415,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                 val pickCover:()->Unit={if(coverActionCurrent())onPickCover()}
                 coverPageState.SaveableStateProvider(actualKey){
                 if(catalog==null)NoteChoiceLoading("Cover illustration",appearance,m.noteCatalogError,cancelCover)
-                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,pickCover,{if(coverActionCurrent())openCatalogCover("art")}){index,legacy,custom,hidden->
+                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,pickCover,{if(coverActionCurrent())openCatalogCover("art")},::coverActionCurrent){index,legacy,custom,hidden->
                     val accepted=if(!coverActionCurrent())false else if(hidden)m.changeHiddenCover()else if(index!=null)m.changePaperCover(index)else m.changeCover(legacy,custom);if(accepted)closeCoverPage();accepted
                 }
                 else NoteCoverChooser(catalog,d,dark,appearance,onCancel=cancelCover,

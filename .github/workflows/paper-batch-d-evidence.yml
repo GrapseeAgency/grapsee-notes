@@ -198,7 +198,7 @@ jobs:
       matrix:
         # A measured management/reminder successor may run only those two
         # genuine partitions. Default pushes and manual dispatch still run all.
-        group: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-reminder-only]') && '["management","reminder"]' || '["management","settings","reminder","origin"]') }}
+        group: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-only]') && '["management"]' || github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-reminder-only]') && '["management","reminder"]' || '["management","settings","reminder","origin"]') }}
     # Each group builds exact source and runs only its named, independently
     # bounded native journeys. A group success is never scope completion.
     timeout-minutes: 285
@@ -401,7 +401,7 @@ jobs:
     needs: [iphone]
     # A partial exact-source retest retains its two strict partition seals;
     # it cannot stand in for a complete same-source D aggregate.
-    if: always() && !cancelled() && needs.iphone.result != 'skipped' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-reminder-only]'))
+    if: always() && !cancelled() && needs.iphone.result != 'skipped' && !(github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-reminder-only]') || contains(github.event.head_commit.message, '[paper-batch-d-iphone-management-only]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

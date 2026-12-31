@@ -1239,8 +1239,26 @@ class PaperDrawingNativeJourneyTest {
                 tap("advanced-drawing-redo");screen.waitUntil(20000){document(s)==after}
             }
             "11.17"->{
-                tap("advanced-stylus-tilt-enabled");assertEquals(false,document(s).advancedInputSettings?.tiltEnabled)
+                // Genuine independent native toggle actions taken from
+                // the very same composition, before it can recompose. No
+                // model injection or hardware event simulation.
+                val initial=requireNotNull(document(s).advancedInputSettings)
+                assertTrue(initial.pressureEnabled!=false&&initial.tiltEnabled!=false&&initial.palmRejection)
+                val pressure="paper-stylus-pressure-enabled";val tilt="advanced-stylus-tilt-enabled";val palm="advanced-stylus-palm-rejection"
+                val actions=listOf(pressure,tilt,palm).map{id->target(id);node(id).assertIsEnabled().assertIsSelected()
+                    requireNotNull(node(id).fetchSemanticsNode().config[SemanticsActions.OnClick].action)}
+                screen.runOnIdle{actions.forEach{assertTrue(it())}}
+                val expected=initial.copy(pressureEnabled=false,tiltEnabled=false,palmRejection=false)
+                screen.waitUntil(20000){document(s).advancedInputSettings==expected&&listOf(pressure,tilt,palm).all{id->
+                    runCatching{node(id).assertIsNotSelected();true}.getOrDefault(false)}}
+                assertEquals(before.frames,document(s).frames)
+                // Restore the two other flags through the real UI; retain
+                // the originally required tilt-off and left-handed proof.
+                tap(pressure);tap(palm)
+                screen.waitUntil(20000){document(s).advancedInputSettings==expected.copy(pressureEnabled=true,palmRejection=true)}
+                assertEquals(false,document(s).advancedInputSettings?.tiltEnabled)
                 choice("paper-stylus-drawing-hand","left");assertEquals("left",document(s).advancedInputSettings?.drawingHand)
+                File(out,"diagnostic-stylus-current-fields-proof.txt").writeText("NONCANONICAL real same-composition Pressure/Tilt/Palm controls independently updated current stored fields; restored specified flags via actual controls; original artwork unchanged; real left hand route retained.")
                 fun mirrored(rail:String,inspector:String):Boolean=runCatching{node(rail).fetchSemanticsNode().boundsInRoot.left>node(inspector).fetchSemanticsNode().boundsInRoot.right}.getOrDefault(false)
                 screen.waitUntil(10000){mirrored("paper-advanced-rail","paper-advanced-inspector")}
                 val changed=document(s)
@@ -1260,6 +1278,37 @@ class PaperDrawingNativeJourneyTest {
                 tap("paper-animation-add-frame");screen.waitUntil(20000){document(s).frames.size==9&&document(s).advancedAnimationState?.activeScene?.clips?.size==9};val latest=document(s)
                 tap("advanced-drawing-undo");screen.waitUntil(15000){document(s)==old}
                 tap("advanced-drawing-redo");screen.waitUntil(15000){document(s)==latest}
+                // Actual Focus is distinct from the Canvas destination.
+                tap("advanced-drawing-fit");screen.waitUntil(15000){shown("advanced-drawing-animation")&&!exists("paper-advanced-inspector")}
+                assertEquals(latest,document(s))
+                tap("advanced-drawing-fit");await("paper-advanced-inspector");assertEquals(latest,document(s))
+                // Use true stored seek/loop controls, then leave during actual
+                // playing preview. No synthetic playback/route or scene edit.
+                choice("paper-animation-loop","forever");tap("paper-animation-frame-0")
+                screen.waitUntil(15000){engineCheck(s){it.advancedAnimationState?.playheadMs==0}&&
+                    runCatching{node("paper-animation-frame-0").assertIsSelected();true}.getOrDefault(false)}
+                val committedTimeline=document(s);assertEquals(latest.frames,committedTimeline.frames)
+                val play="advanced-animation-play";val canvas="paper-advanced-rail-pan"
+                node(play).assertContentDescriptionEquals("Play animation")
+                tap(play)
+                screen.waitUntil(35000){runCatching{
+                    node(play).assertContentDescriptionEquals("Pause animation")
+                    screen.onNodeWithContentDescription("Actual evaluated animation frame",useUnmergedTree=true).isDisplayed()&&
+                        (1..8).any{index->node("paper-animation-frame-$index").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected)==true}
+                }.getOrDefault(false)}
+                assertEquals(committedTimeline,document(s))
+                screen.onNode(hasContentDescription("Canvas") and hasAnyAncestor(hasTestTag(canvas)),useUnmergedTree=true).assertIsDisplayed()
+                tap(canvas);orient(s,"drawing-canvas",false);assertEquals(committedTimeline,document(s))
+                open(s,"animation")
+                screen.waitUntil(35000){runCatching{
+                    node(play).assertContentDescriptionEquals("Play animation")
+                    node("paper-animation-frame-0").assertIsSelected()
+                    screen.onNodeWithContentDescription("Actual evaluated animation frame",useUnmergedTree=true).isDisplayed()
+                }.getOrDefault(false)}
+                assertEquals(committedTimeline,document(s));assertEquals(latest.frames,document(s).frames)
+                choice("paper-animation-loop","once");assertEquals(false,document(s).advancedAnimationState?.loopPlayback)
+                assertEquals(.56,requireNotNull(document(s).advancedAnimationState?.onionPreviousOpacity),.02)
+                File(out,"diagnostic-animation-canvas-proof.txt").writeText("NONCANONICAL actual native Focus independent; real committed seek, real playing evaluated frame with selected later clip, Canvas genuine portrait return, reentry paused on exact stored playhead and all editable frames unchanged.")
             }
             "11.19"->{
                 val proof=exportMp4(s,before)

@@ -28,6 +28,56 @@ public struct AdvancedLayoutPreset:Codable,Equatable,Sendable,Identifiable{
     public init(id:String=UUID().uuidString.lowercased(),name:String,layout:AdvancedWorkspaceLayout){self.id=id;self.name=name;self.layout=layout}
     public var isValid:Bool{validPresetID(id) && validPresetName(name) && layout.isValid}
 }
+/// Only the Paper inspector's pending values; never serialized to a drawing.
+/// The complete saved record and actual source profile are captured, not just
+/// their IDs. Every fresh selection/discard/accepted Use gets a new owner.
+struct PaperBrushPresetDraft:Equatable,Sendable{
+    struct Values:Equatable,Sendable{
+        var source:AdvancedBrushProfile
+        var settings:AdvancedBrushSettings
+        var includeColour:Bool
+    }
+    let incarnation:UUID
+    let saved:AdvancedBrushProfile
+    let baseline:Values
+    private(set) var values:Values
+    init(saved:AdvancedBrushProfile,profiles:[AdvancedBrushProfile]){
+        let source=saved.sourceBrushId.flatMap{id in profiles.first{$0.id==id}} ?? saved
+        let start=Values(source:source,settings:saved.settings,includeColour:saved.presetColor != nil)
+        self.init(saved:saved,baseline:start)
+    }
+    private init(saved:AdvancedBrushProfile,baseline:Values,values:Values?=nil){
+        self.saved=saved;self.baseline=baseline;self.values=values ?? baseline;incarnation=UUID()
+    }
+    func reowning()->Self{Self(saved:saved,baseline:baseline,values:values)}
+    var dirty:Bool{values != baseline}
+    func matchesSaved(_ profiles:[AdvancedBrushProfile])->Bool{profiles.first{$0.id==saved.id}==saved}
+    func matchesSource(_ profiles:[AdvancedBrushProfile])->Bool{profiles.first{$0.id==values.source.id}==values.source}
+    mutating func edit(owner:UUID,profiles:[AdvancedBrushProfile],_ change:(inout Values)->Void)->Bool{
+        guard incarnation==owner,matchesSaved(profiles) else{return false}
+        var next=values;change(&next)
+        guard next.settings.isValid,profiles.first(where:{$0.id==next.source.id})==next.source else{return false}
+        values=next;return true
+    }
+    var sourceOverride:String?{
+        let stored=saved.sourceBrushId ?? saved.id
+        return values.source.id==stored || values.source.id==saved.id ? nil:values.source.id
+    }
+    func discarding(profiles:[AdvancedBrushProfile])->Self?{
+        guard let current=profiles.first(where:{$0.id==saved.id}) else{return nil}
+        return Self(saved:current,profiles:profiles)
+    }
+    func accepting(owner:UUID,profiles:[AdvancedBrushProfile])->Self?{
+        guard incarnation==owner,matchesSaved(profiles),matchesSource(profiles) else{return nil}
+        return Self(saved:saved,baseline:values)
+    }
+    @discardableResult func apply(owner:UUID,to engine:inout DrawingEngine)->Bool{
+        let profiles=engine.advancedBrushState.allProfiles
+        guard incarnation==owner,matchesSaved(profiles),matchesSource(profiles) else{return false}
+        return engine.applyPaperBrushPreset(id:saved.id,sourceBrushID:sourceOverride,settings:values.settings,includeColor:values.includeColour)
+    }
+}
+
 /// Real portable bounded tag labels attached to actual preset IDs.
 public enum AdvancedPresetTags{
     public static let maxLabels=12

@@ -58,6 +58,22 @@ class JournalReceiptTests(unittest.TestCase):
         write(d/"host-phase2-retained.json",known)
         return rows
     def verify_host(self):return R.prove_host(self.d,self.guest,self.ready,self.result,self.raw,self.hs)
+    def test_actual_pre_resume_requires_referential_read_and_exact_raw(self):
+        name="phase2-pre-resume-read-identity.json";private=dict(notebook=self.hs["afterB"],journal=self.hs["journal"],explicit=None,media=None)
+        row=dict(schemaVersion=1,action="resume",pid=102,actualPromptAvailable=True,actualReadAvailable=True,actualSameReferentialRead=True,
+            actualCurrentDeskRoute=True,actualReadyForAction=True,actualPromptRecordMatchesExpected=True,actualCurrentRecordMatchesExpected=True,
+            actualDiskRecordMatchesExpected=True,actualNotebookStatus="EDITABLE",actualCanResume=True,actualExactCheckpointBase=True,
+            actualSameEditorCheckpointOwners=True,sessionId=S,sequence=6,draftId=E,privateSHA256=private)
+        write(self.d/name,row)
+        self.assertEqual(R.prove_pre_action_read_identity(self.d,name,"resume",102,self.j,private)["proof"],row)
+        for key,value in (("actualSameReferentialRead",False),("actualNotebookStatus","ALREADY_COMMITTED"),("actualCanResume",False),
+            ("actualCurrentDeskRoute",False),("actualDiskRecordMatchesExpected",False),("pid",101),("sequence",5),("sessionId",C),
+            ("privateSHA256",dict(private,journal="a"*64))):
+            with self.subTest(key=key):
+                write(self.d/name,dict(row,**{key:value}))
+                with self.assertRaises(ValueError):R.prove_pre_action_read_identity(self.d,name,"resume",102,self.j,private)
+        (self.d/name).unlink()
+        with self.assertRaises((ValueError,OSError)):R.prove_pre_action_read_identity(self.d,name,"resume",102,self.j,private)
     def test_records_exact_original_claim_history(self):
         self.assertEqual(R.prove_records(self.d)[3],self.hs)
     def test_wrong_original_and_other_metadata_and_history_rejected(self):

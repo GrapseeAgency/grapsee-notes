@@ -169,13 +169,17 @@ internal fun paperAnimationRange(state:AdvancedAnimationState,document:DrawingDo
         if(page==AdvancedDrawingPage.ImportExport&&!nextState(state,time))return
         onPage(page)
     }
-    val rail:(String)->Unit={id->when(id){"pan"->{focus=!focus;zoom=1f};"brush"->go(AdvancedDrawingPage.BrushLibrary);
+    // The timeline is a rendered preview, never a pan-able editable canvas.
+    // Canvas uses the existing Back semantics: stop actual playback and
+    // retain the committed timeline; playback ticks remain transient.
+    fun leavePreview(){playing=false;onClose()}
+    val rail:(String)->Unit={id->when(id){"pan"->leavePreview();"brush"->go(AdvancedDrawingPage.BrushLibrary);
         "eraser"->{playing=false;onPortraitTool("erase.hard")};"workspaces"->{playing=false;dialog="pages"};else->AdvancedDrawingPage.fromId(id)?.let(::go)}}
     PaperAdvancedChrome("Animation & timeline",AdvancedDrawingPage.Animation,dark,
-        PaperAdvancedActions({playing=false;onClose()},{playing=false;engine.undo();onMutation()},{playing=false;engine.redo();onMutation()},engine.canUndo,engine.canRedo,
+        PaperAdvancedActions(::leavePreview,{playing=false;engine.undo();onMutation()},{playing=false;engine.redo();onMutation()},engine.canUndo,engine.canRedo,
             zoom,{dialog="zoom"},{focus=!focus;zoom=1f},{go(AdvancedDrawingPage.Layers)},{go(AdvancedDrawingPage.ImportExport)},{playing=false;dialog="pages"},
             {playing=false;if(nextState(state,time))onSave()}),modifier){pp,regular->
-        PaperAdvancedSplit(pp,regular,"workspaces",rail,focused=focus,main={
+        PaperAdvancedStaticSplit(pp,regular,"workspaces",rail,focused=focus,main={
             PaperAnimationLanding(pp,regular,doc,scene,preview,if(playing)null else still.error,still.retry,selectedIndex,playing,zoom,
                 onPlay={
                     if(!playing){if(time>=scene.durationMs)time=0;playbackGeneration++;playbackReceipt=null;feedback=null}

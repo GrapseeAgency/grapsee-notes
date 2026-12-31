@@ -32,6 +32,43 @@ class ActiveDraftRecoveryDriverTest {
         assertEquals(stored,store().load())
     }
 
+    @Test fun actualComposeActiveReadRetainsFreshEqualRecordReferenceForCurrentModal() {
+        val draft=Draft(null,"Real interrupted writing","Exact latest text")
+        val record=driver(draft).checkpoint(draft,null,null).record!!
+        val raw=Files.readAllBytes(dir.resolve("recovery.json"))
+        val state=activeRecoveryReadState()
+        assertSame(ActiveRecoveryRead.Loading,state.value)
+        val old=ActiveRecoveryRead.Available(record,ActiveDraftRecoveryBaseStatus.EDITABLE,true,true)
+        state.value=old
+        val previous=ActiveRecoveryPrompt(state.value)
+        // A real reread of unchanged durable bytes creates equal metadata
+        // and a different actual reference: this is precisely the Desk
+        // Review -> new current modal authorization path.
+        val reread=ActiveRecoveryRead.Available(store().load()!!,ActiveDraftRecoveryBaseStatus.EDITABLE,true,true)
+        assertEquals(old,reread);assertNotSame(old,reread);assertNotSame(old.record,reread.record)
+        // Actual Compose default structural policy reproduces the former
+        // live no-op: it keeps the old equal-read identity.
+        val former=androidx.compose.runtime.mutableStateOf<ActiveRecoveryRead>(old)
+        former.value=reread
+        assertSame(old,former.value);assertNotSame(ActiveRecoveryPrompt(reread).shown,former.value)
+        state.value=reread
+        val current=ActiveRecoveryPrompt(reread)
+        assertSame(reread,state.value);assertSame(current.shown,state.value)
+        assertNotSame(previous.shown,state.value)
+        assertTrue(reread.canResume)
+        assertArrayEquals(raw,Files.readAllBytes(dir.resolve("recovery.json")))
+        // A separately displayed already-committed record is also a new
+        // exact request; it must remain review/discard only, never Resume.
+        val committed=reread.copy(notebookStatus=ActiveDraftRecoveryBaseStatus.ALREADY_COMMITTED)
+        state.value=committed
+        val committedReread=committed.copy()
+        assertEquals(committed,committedReread);assertNotSame(committed,committedReread)
+        state.value=committedReread
+        val review=ActiveRecoveryPrompt(committedReread)
+        assertSame(review.shown,state.value);assertNotSame(committed,state.value);assertFalse(committedReread.canResume)
+        assertArrayEquals(raw,Files.readAllBytes(dir.resolve("recovery.json")))
+    }
+
     @Test fun closingAndReopeningSameExactSavedCheckpointHasNewModalOwner() {
         val scope=SavedCheckpointReviewScope();val route=Any()
         assertFalse(scope.visible);assertNull(scope.token)

@@ -224,9 +224,27 @@ def captures(d):
         data=bytes_file(pic);out[name]=dict(pngSHA256=digest(data),hierarchySHA256=digest(bytes_file(hier)),pixels=png_pixels(data,891,1980,True))
     return out
 
+def prove_pre_action_read_identity(d,name,action,pid,record,private):
+    path=d/name;x=obj(path)
+    flags={"actualPromptAvailable","actualReadAvailable","actualSameReferentialRead","actualCurrentDeskRoute",
+      "actualReadyForAction","actualPromptRecordMatchesExpected","actualCurrentRecordMatchesExpected","actualDiskRecordMatchesExpected",
+      "actualExactCheckpointBase","actualSameEditorCheckpointOwners"}
+    keys=flags|{"schemaVersion","action","pid","actualNotebookStatus","actualCanResume","sessionId","sequence","draftId","privateSHA256"}
+    require(set(x)==keys and type(x["schemaVersion"]) is int and x["schemaVersion"]==1 and x["action"]==action and action in {"resume","discard"} and
+      type(x["pid"]) is int and x["pid"]==pid and pid>0 and all(x[k] is True for k in flags),"Actual current exact referential recovery read/owner proof missing")
+    require(x["actualNotebookStatus"]==("EDITABLE" if action=="resume" else "ALREADY_COMMITTED") and
+      x["actualCanResume"] is (action=="resume"),"Actual current displayed recovery base/Resume decision differs")
+    same_id(x["sessionId"],record["sessionId"]);same_id(x["draftId"],record["draft"]["draftId"])
+    require(type(x["sequence"]) is int and x["sequence"]==record["sequence"] and x["sequence"]>0,"Actual current recovery sequence differs")
+    require(isinstance(x["privateSHA256"],dict) and set(x["privateSHA256"])=={"notebook","journal","explicit","media"} and
+      x["privateSHA256"]==private and all(v is None or isinstance(v,str) and HEX.fullmatch(v) for v in x["privateSHA256"].values()),"Actual current pre-action exact private raw digests differ")
+    return dict(sha256=digest(bytes_file(path)),proof=x)
+
 def case(d,theme):
     guest=verify_guest(d,theme);ready,result,files,hs=prove_records(d)
-    return dict(passed=True,guest=guest,noteId=result["noteId"],draftId=result["draftId"],separateNoteId=result["bNoteId"],journalSessionId=ready["sessionId"],claimedSessionId=result["claimedSessionId"],sequence=result["sequence"],rawDigests=hs,observer=prove_host(d,guest,ready,result,files,hs),native=prove_native(d,theme,ready,result),captures=captures(d))
+    identity=prove_pre_action_read_identity(d,"phase2-pre-resume-read-identity.json","resume",result["pid"],strict_json(files["journal"]),
+        {"notebook":hs["afterB"],"journal":hs["journal"],"explicit":None,"media":None})
+    return dict(passed=True,guest=guest,noteId=result["noteId"],draftId=result["draftId"],separateNoteId=result["bNoteId"],journalSessionId=ready["sessionId"],claimedSessionId=result["claimedSessionId"],sequence=result["sequence"],rawDigests=hs,observer=prove_host(d,guest,ready,result,files,hs),native=prove_native(d,theme,ready,result),preActionReadIdentity=identity,captures=captures(d))
 
 def seal(root,revision):
     errors=[];cases={}

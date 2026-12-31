@@ -111,6 +111,25 @@ class MediaReceiptTests(unittest.TestCase):
         for values,foreign in ((stages,True),(stages[:12]+stages[13:],False),(stages[:4]+["actual physical Back on native DocumentsUI com.grapsee.notes"]+stages[5:],False)):
             write(values,foreign)
             with self.assertRaises(ValueError):r.stage_proof(self.d,"Light",[])
+    def test_actual_provider_window_and_continuous_raw_proof(self):
+        h={k:r.digest(v) for k,v in self.data.items()}
+        for index,(letter,owner,did,j,m) in enumerate((("a",self.result["actualAProvider"],AID,h["aPicker"],h["aMedia"]),("b",self.result["actualBProvider"],BID,h["aAfter"],h["bMedia"]))):
+            stem=letter+"-picker-documents";t=1000+index*10000
+            dump=f"mCurrentFocus=Window{{123 u0 {owner}/com.android.documentsui.picker.PickActivity}}\nmFocusedApp=ActivityRecord{{456 u0 {owner}/com.android.documentsui.picker.PickActivity t8}}\nmTopFocusedDisplayId=0\n".encode()
+            for role,tick in (("capture",t),("back",t+3000)):
+                name=stem+"-"+role+"-focus";(self.d/(name+".txt")).write_bytes(dump)
+                value=dict(actualOwner=owner,actualRootWindowId=6,actualRootBounds=[0,0,891,1980],actualActivityState="STARTED",actualActivityFocused=False,actualDraftId=did,actualPid=PID,actualUptimeMillis=tick,actualWindowDumpSHA256=r.digest(dump),actualAxEnumerationAvailable=False,actualAccessibilityWindows=[])
+                (self.d/(name+".json")).write_bytes(enc(value))
+            dwell=dict(actualOwner=owner,actualPid=PID,actualDraftId=did,actualStartUptimeMillis=t+100,actualEndUptimeMillis=t+2800,actualSamples=3,actualJournalSHA256=j,actualMediaSHA256=m)
+            (self.d/(stem+"-focus-dwell.json")).write_bytes(enc(dwell));(self.d/(stem+"-hierarchy.txt")).write_text(f"actual foreground package={owner}\nandroid.widget.FrameLayout null bounds=[0,0][891,1980] text=null enabled=true\n")
+        (self.d/"native-stages.txt").write_text("4000 actual actual physical Back on native DocumentsUI "+self.result["actualAProvider"]+"\n14000 actual actual physical Back on native DocumentsUI "+self.result["actualBProvider"]+"\n")
+        self.assertEqual(r.prove_picker_focus(self.d,self.result,h)["a"]["actualSamples"],3)
+        q=self.d/"a-picker-documents-back-focus.txt";original=q.read_bytes();q.write_bytes(original.replace(b"mTopFocusedDisplayId=0",b"mTopFocusedDisplayId=1"));j=q.with_suffix(".json");v=json.loads(j.read_bytes());v["actualWindowDumpSHA256"]=r.digest(q.read_bytes());j.write_bytes(enc(v))
+        with self.assertRaisesRegex(ValueError,"WindowManager"):r.prove_picker_focus(self.d,self.result,h)
+        q.write_bytes(original);v["actualWindowDumpSHA256"]=r.digest(original);v["actualActivityFocused"]=True;j.write_bytes(enc(v))
+        with self.assertRaisesRegex(ValueError,"paused source"):r.prove_picker_focus(self.d,self.result,h)
+        v["actualActivityFocused"]=False;j.write_bytes(enc(v));q=self.d/"a-picker-documents-focus-dwell.json";v=json.loads(q.read_bytes());v["actualEndUptimeMillis"]=v["actualStartUptimeMillis"]+2499;q.write_bytes(enc(v))
+        with self.assertRaisesRegex(ValueError,"continuous2.5s"):r.prove_picker_focus(self.d,self.result,h)
     def test_missing_actual_native_never_passes(self):
         self.assertFalse(r.seal(self.d,"a"*40)["gatePassed"])
 

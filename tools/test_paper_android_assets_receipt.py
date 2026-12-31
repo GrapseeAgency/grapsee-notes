@@ -13,6 +13,20 @@ class AssetReceiptTests(unittest.TestCase):
         self.write("diagnostic-asset-native-stages.txt","\n".join(lines)+"\n")
         self.write("native-logcat.txt","\n".join("I/PaperAssetNative( 48): "+x for x in lines)+"\n")
         return lines
+    def test_actual_unique_loaded_cover_preview_and_current_visible_source(self):
+        from unittest.mock import patch
+        node=dict(actualNodeId=77,actualBoundsInRoot="Rect.fromLTRB(0.0, 10.0, 100.0, 130.0)",actualBoundsInWindow="Rect.fromLTRB(20.0, 30.0, 120.0, 150.0)",actualSemanticWidth=100,actualSemanticHeight=120,actualDisplayed=True,actualContentDescription=["Chosen photo"])
+        data=dict(actualCount=1,actualNodes=[node],actualRootPackage="com.grapsee.notes",actualDraftId="00000000-0000-4000-8000-000000000001",actualCandidateRevision=3,actualCandidateSHA256=r.COVER[1]);name="diagnostic-catalog-cover-preview-second-loaded.json"
+        self.write(name,json.dumps(data));self.write("diagnostic-system-catalog-cover-second-loaded.txt","NONCANONICAL genuine native system window.\nPackage=com.grapsee.notes\nandroid.widget.ImageView ID=paper-cover-preview text=null desc=Chosen photo bounds=[20,30][120,150] visible=true clickable=false editable=false\n");self.write("diagnostic-system-catalog-cover-pending.txt","Package=com.grapsee.notes\n")
+        with patch.object(r,"app_capture",return_value={"syntheticOnly":True}):self.assertEqual(r.actual_loaded_cover_preview(self.d)["actualNativeNode"],77)
+        data["actualCount"]=2;self.write(name,json.dumps(data))
+        with self.assertRaisesRegex(ValueError,"single cover"):r.actual_loaded_cover_preview(self.d)
+        data["actualCount"]=1;data["actualCandidateSHA256"]="a"*64;self.write(name,json.dumps(data))
+        with self.assertRaisesRegex(ValueError,"single cover"):r.actual_loaded_cover_preview(self.d)
+        data["actualCandidateSHA256"]=r.COVER[1];self.write(name,json.dumps(data));self.write("diagnostic-system-catalog-cover-pending.txt","Could not apply this cover. Your choices are kept.\n")
+        with self.assertRaisesRegex(ValueError,"false current error"):r.actual_loaded_cover_preview(self.d)
+        self.write("diagnostic-system-catalog-cover-pending.txt","Package=com.grapsee.notes\n");data["actualNodes"][0]["actualBoundsInRoot"]="Rect.fromLTRB(0.0, 10.0, 99.0, 80.0)";self.write(name,json.dumps(data))
+        with self.assertRaisesRegex(ValueError,"bounds clipped"):r.actual_loaded_cover_preview(self.d)
     def test_exact_stage_and_log_link(self):
         lines=self.stage()
         self.assertEqual(r.stage_proof(self.d,"Light","pack")["process"],48)

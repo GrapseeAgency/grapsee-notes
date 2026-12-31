@@ -43,6 +43,20 @@ class DuplicateReceiptTests(unittest.TestCase):
         for k,key in (("notebook","ordinaryBook"),("notebook","book"),("explicit","ordinaryExplicit"),("explicit","explicit"),("media","media"),("journal","journal")):
             known[k+":"+h[key]]=len(self.data[key]);(d/f"host-observed-{k}-{h[key]}.json").write_bytes(self.data[key])
         write(d/"host-observed-retained.json",known);return rows
+    def test_actual_pre_discard_requires_current_committed_read_and_all_raw(self):
+        name="committed-pre-discard-read-identity.json";private=dict(notebook=self.hs["book"],journal=self.hs["journal"],explicit=self.hs["explicit"],media=self.hs["media"])
+        row=dict(schemaVersion=1,action="discard",pid=101,actualPromptAvailable=True,actualReadAvailable=True,actualSameReferentialRead=True,
+            actualCurrentDeskRoute=True,actualReadyForAction=True,actualPromptRecordMatchesExpected=True,actualCurrentRecordMatchesExpected=True,
+            actualDiskRecordMatchesExpected=True,actualNotebookStatus="ALREADY_COMMITTED",actualCanResume=False,actualExactCheckpointBase=True,
+            actualSameEditorCheckpointOwners=True,sessionId=SESSION,sequence=1,draftId=B,privateSHA256=private)
+        write(self.d/name,row)
+        self.assertEqual(R.J.prove_pre_action_read_identity(self.d,name,"discard",101,self.journal,private)["proof"],row)
+        for key,value in (("actualSameReferentialRead",False),("actualNotebookStatus","EDITABLE"),("actualCanResume",True),("actualReadAvailable",False),
+            ("actualExactCheckpointBase",False),("actualSameEditorCheckpointOwners",False),("action","resume"),("draftId",A),
+            ("privateSHA256",dict(private,media=None))):
+            with self.subTest(key=key):
+                write(self.d/name,dict(row,**{key:value}))
+                with self.assertRaises(ValueError):R.J.prove_pre_action_read_identity(self.d,name,"discard",101,self.journal,private)
     def test_exact_duplicate_base_media_and_final_note_records(self):
         x,_,_,actions=R.prove_records(self.d);self.assertEqual(x["committedNoteId"],B);self.assertTrue(actions["ordinary"]["actualDifferentReviewToken"])
     def test_old_native_modal_cannot_reuse_node_or_change_bytes(self):

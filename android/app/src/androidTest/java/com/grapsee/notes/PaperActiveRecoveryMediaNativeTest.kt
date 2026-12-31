@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.MessageDigest
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -171,6 +172,8 @@ class PaperActiveRecoveryMediaNativeTest {
             info.put("actualJournalPresent",journal.isFile).put("actualExplicitPresent",explicit.isFile)
                 .put("actualMediaPresent",media.isFile)
             File(dir,"$label-live-failure-state.json").writeText(info.toString())
+            File(dir,"$label-live-failure-windows.txt").writeText(liveWindowDump())
+            val ax=runCatching{liveAxWindows()};File(dir,"$label-live-failure-ax-windows.json").writeText(JSONObject().put("actualAxEnumerationAvailable",ax.isSuccess).put("actualAccessibilityWindows",ax.getOrElse{JSONArray()}).toString())
             val root=inst.uiAutomation.rootInActiveWindow
             val lines=StringBuilder("actual failure foreground package=${root?.packageName}\n")
             fun append(n:AccessibilityNodeInfo,depth:Int){if(depth>60)return;val b=Rect();n.getBoundsInScreen(b)
@@ -200,11 +203,48 @@ class PaperActiveRecoveryMediaNativeTest {
         while(SystemClock.uptimeMillis()<deadline){if(predicate())return;SystemClock.sleep(80)}
         assertTrue("Actual bounded external Activity/store condition did not occur",predicate())
     }
-    private fun captureDocuments(name:String):String{
+    private data class PickerFocusProof(val owner:String,val dump:String,val summary:JSONObject)
+    private fun liveWindowDump():String=ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("dumpsys window")).use{it.readBytes().toString(Charsets.UTF_8)}
+    private fun liveAxWindows():JSONArray=JSONArray().apply{
+        inst.uiAutomation.windows.forEach{w->put(JSONObject().put("id",w.id).put("type",w.type).put("active",w.isActive).put("focused",w.isFocused).put("package",w.root?.packageName?.toString()?:JSONObject.NULL))}
+    }
+    private fun focusedPickerDump(dump:String,owner:String):Boolean{
+        val lines=dump.lineSequence().map{it.trim()}.toList()
+        val component=Regex.escape(owner+"/com.android.documentsui.picker.PickActivity")
+        val focus=lines.filter{it.startsWith("mCurrentFocus=")};val app=lines.filter{it.startsWith("mFocusedApp=")};val displays=lines.filter{it.startsWith("mTopFocusedDisplayId=")}
+        return focus.size==1&&Regex("mCurrentFocus=Window\\{[^\\r\\n]+ u0 $component\\}").matches(focus.single())&&
+            app.size==1&&Regex("mFocusedApp=ActivityRecord\\{[^\\r\\n]+ u0 $component t[0-9]+\\}").matches(app.single())&&displays==listOf("mTopFocusedDisplayId=0")
+    }
+    private fun currentPickerFocus(s:ActivityScenario<NotesActivity>,draft:Draft,expected:String?=null):PickerFocusProof?{
+        val root=inst.uiAutomation.rootInActiveWindow?:return null
+        val owner=root.packageName?.toString()?:return null
+        val bounds=Rect();root.getBoundsInScreen(bounds)
+        if(owner !in documents||(expected!=null&&owner!=expected)||bounds!=Rect(0,0,891,1980)||!root.isVisibleToUser)return null
+        val dump=liveWindowDump();if(!focusedPickerDump(dump,owner))return null
+        var state:Lifecycle.State?=null;var focused=true;var current:Draft?=null
+        s.onActivity{a->state=a.lifecycle.currentState;focused=a.hasWindowFocus();current=ViewModelProvider(a)[NotesModel::class.java].draft}
+        if(state!=Lifecycle.State.STARTED||focused||current!=draft)return null
+        val enumerated=runCatching{liveAxWindows()};val windows=enumerated.getOrElse{JSONArray()};val later=inst.uiAutomation.rootInActiveWindow?:return null
+        val laterBounds=Rect();later.getBoundsInScreen(laterBounds)
+        if(later.packageName?.toString()!=owner||later.windowId!=root.windowId||laterBounds!=bounds||!later.isVisibleToUser)return null
+        val summary=JSONObject().put("actualOwner",owner).put("actualRootWindowId",root.windowId)
+            .put("actualRootBounds",JSONArray(listOf(bounds.left,bounds.top,bounds.right,bounds.bottom)))
+            .put("actualActivityState",state!!.name).put("actualActivityFocused",focused).put("actualDraftId",draft.draftId)
+            .put("actualPid",Process.myPid()).put("actualUptimeMillis",SystemClock.uptimeMillis())
+            .put("actualWindowDumpSHA256",sha(dump.toByteArray(Charsets.UTF_8))).put("actualAxEnumerationAvailable",enumerated.isSuccess).put("actualAccessibilityWindows",windows)
+        return PickerFocusProof(owner,dump,summary)
+    }
+    private fun retainFocus(name:String,proof:PickerFocusProof){
+        File(dir,"$name-focus.txt").writeText(proof.dump)
+        File(dir,"$name-focus.json").writeText(proof.summary.toString())
+    }
+    private fun captureDocuments(s:ActivityScenario<NotesActivity>,draft:Draft,name:String):String{
         inst.uiAutomation.waitForIdle(100,3000)
-        val root=requireNotNull(inst.uiAutomation.rootInActiveWindow)
-        val owner=root.packageName?.toString().orEmpty();assertTrue(owner in documents)
-        assertTrue(inst.uiAutomation.windows.any{it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&(it.isActive||it.isFocused)&&it.root?.packageName?.toString()==owner})
+        var proof:PickerFocusProof?=null
+        waitActual{currentPickerFocus(s,draft).also{proof=it}!=null}
+        val current=requireNotNull(proof);val owner=current.owner
+        retainFocus("$name-capture",current)
+        val root=requireNotNull(inst.uiAutomation.rootInActiveWindow);assertEquals(owner,root.packageName?.toString())
         val hierarchy=StringBuilder("actual foreground package=$owner\n")
         fun append(n:AccessibilityNodeInfo,depth:Int){if(depth>60)return;val b=Rect();n.getBoundsInScreen(b)
             hierarchy.append("  ".repeat(depth)).append(n.className).append(" ").append(n.viewIdResourceName)
@@ -215,7 +255,7 @@ class PaperActiveRecoveryMediaNativeTest {
         val raw=requireNotNull(inst.uiAutomation.takeScreenshot());try{assertEquals(891,raw.width);assertEquals(1980,raw.height)
             File(dir,"$name.png").outputStream().use{assertTrue(raw.compress(Bitmap.CompressFormat.PNG,100,it))}}
         finally{raw.recycle()}
-        assertEquals(owner,foregroundPackage());return owner
+        assertNotNull("Same actual OS focused DocumentsUI after native capture",currentPickerFocus(s,draft,owner));return owner
     }
     private fun openNativePicker(s:ActivityScenario<NotesActivity>,d:Draft):MediaHandoffRecord{
         assertEquals(d,model(s){it.draft});assertFalse(nativeIme(s));tap("editor-attach")
@@ -225,23 +265,27 @@ class PaperActiveRecoveryMediaNativeTest {
         assertNull(actual.ticket.expectedSavedFingerprint);assertFalse(explicit.exists());assertFalse(notebook.exists())
         return actual
     }
-    private fun waitStableNativePicker(owner:String,journalRaw:ByteArray,mediaRaw:ByteArray){
-        // Independent host observation uses two real raw reads. Keep this
-        // exact current provider and both durable bytes stable for a bounded
-        // actual interval, not a fixed sleep or second picker action.
-        var stable=0L
+    private fun waitStableNativePicker(s:ActivityScenario<NotesActivity>,draft:Draft,owner:String,name:String,journalRaw:ByteArray,mediaRaw:ByteArray){
+        // Require actual WindowManager PickActivity and AX root together,
+        // not the potentially unavailable/stale accessibility windows list.
+        // Every sample independently verifies current source Activity and raw ownership.
+        var stable=0L;var count=0;var finished=0L
         waitActual(30000){
-            val exact=runCatching{owner in documents&&foregroundPackage()==owner&&
-                inst.uiAutomation.windows.any{it.type==AccessibilityWindowInfo.TYPE_APPLICATION&&(it.isActive||it.isFocused)&&it.root?.packageName?.toString()==owner}&&
+            val exact=runCatching{currentPickerFocus(s,draft,owner)!=null&&
                 journal.readBytes().contentEquals(journalRaw)&&media.readBytes().contentEquals(mediaRaw)&&
                 !notebook.exists()&&!explicit.exists()}.getOrDefault(false)
-            if(!exact){stable=0;false}else{val now=SystemClock.uptimeMillis();if(stable==0L)stable=now;now-stable>=2500}
+            if(!exact){stable=0;count=0;false}else{val now=SystemClock.uptimeMillis();if(stable==0L)stable=now;count++;if(now-stable>=2500&&count>=2){finished=now;true}else false}
         }
+        File(dir,"$name-focus-dwell.json").writeText(JSONObject().put("actualOwner",owner).put("actualPid",Process.myPid())
+            .put("actualDraftId",draft.draftId).put("actualStartUptimeMillis",stable).put("actualEndUptimeMillis",finished)
+            .put("actualSamples",count).put("actualJournalSHA256",sha(journalRaw)).put("actualMediaSHA256",sha(mediaRaw)).toString())
     }
-    private fun cancelNativePicker(s:ActivityScenario<NotesActivity>,d:Draft,owner:String){
-        assertTrue(owner in documents);assertEquals(owner,foregroundPackage())
-        // Exactly one real system Back, only while the current known native
-        // DocumentsUI window is actually active. Never touch/select a file.
+    private fun cancelNativePicker(s:ActivityScenario<NotesActivity>,d:Draft,owner:String,name:String,journalRaw:ByteArray,mediaRaw:ByteArray){
+        // Exactly one real system Back only while independently current OS
+        // focus, AX foreground, paused source and both exact raw owners agree.
+        val proof=requireNotNull(currentPickerFocus(s,d,owner));assertArrayEquals(journalRaw,journal.readBytes());assertArrayEquals(mediaRaw,media.readBytes());assertFalse(notebook.exists());assertFalse(explicit.exists())
+        retainFocus("$name-back",proof)
+        assertEquals(owner,foregroundPackage())
         stage("actual physical Back on native DocumentsUI $owner");physicalBack()
         waitActual{foregroundPackage()==ctx.packageName&&s.state==Lifecycle.State.RESUMED}
         await("editor-title");idle(s);assertEquals(d,model(s){it.draft});assertFalse(nativeIme(s))
@@ -266,10 +310,10 @@ class PaperActiveRecoveryMediaNativeTest {
             assertEquals(a,aPicker.draft);assertNull(aPicker.explicitBaseFingerprint);assertEquals(aMedia.ticket.token,aPicker.mediaBaseToken)
             aPickerRaw=retain("a-picker-journal.json",journal);aPickerMediaRaw=retain("a-picker-media.json",media)
             assertEquals(sha(aPickerMediaRaw),aPicker.mediaBaseFingerprint)
-            aProvider=captureDocuments("a-picker-documents")
-            waitStableNativePicker(aProvider,aPickerRaw,aPickerMediaRaw)
+            aProvider=captureDocuments(s,a,"a-picker-documents")
+            waitStableNativePicker(s,a,aProvider,"a-picker-documents",aPickerRaw,aPickerMediaRaw)
             stage("actual A native picker owns exact durable media and journal bridge")
-            cancelNativePicker(s,a,aProvider)
+            cancelNativePicker(s,a,aProvider,"a-picker-documents",aPickerRaw,aPickerMediaRaw)
             screen.waitUntil(30000){!media.exists()&&runCatching{actualJournal()?.let{j->j.draft==a&&j.mediaBaseToken==null}==true}.getOrDefault(false)}
             aAfter=waitDurable(s,a);assertNotEquals(aPicker.sessionId,aAfter.sessionId)
             assertNull(aAfter.explicitBaseFingerprint);assertNull(aAfter.mediaBaseToken);assertNull(aAfter.mediaBaseFingerprint)
@@ -292,10 +336,10 @@ class PaperActiveRecoveryMediaNativeTest {
             assertArrayEquals(aAfterRaw,journal.readBytes());noOtherCheckpoint();assertFalse(notebook.exists())
             val bMedia=openNativePicker(s,b);assertEquals(b,bMedia.draft)
             assertArrayEquals(aAfterRaw,journal.readBytes());val bPickerMediaRaw=retain("b-picker-media.json",media)
-            val bProvider=captureDocuments("b-picker-documents")
-            waitStableNativePicker(bProvider,aAfterRaw,bPickerMediaRaw)
+            val bProvider=captureDocuments(s,b,"b-picker-documents")
+            waitStableNativePicker(s,b,bProvider,"b-picker-documents",aAfterRaw,bPickerMediaRaw)
             stage("actual B native picker owns separate exact media while earlier A journal kept")
-            cancelNativePicker(s,b,bProvider)
+            cancelNativePicker(s,b,bProvider,"b-picker-documents",aAfterRaw,bPickerMediaRaw)
             // The exact retained actual B media warning must still be truthful
             // after the ordinary scheduled checkpoint settles, not only during
             // a transient frame immediately after the native Cancel callback.

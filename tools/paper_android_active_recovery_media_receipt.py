@@ -188,6 +188,30 @@ def prove_host(d,guest,native_pid,data,hs,rec,result):
         if seen_final:require(x["private"]["notebook"]==hs["book"],"Actual committed B notebook disappeared")
     return dict(actualSameProcess=native_pid,actualStableSamples=len(rows),actualOrderedProtectedSampleIndexes=positions,
                 actualPartialTitleOnlySnapshots=len(partial),retained=retained)
+def prove_picker_focus(d,result,hs):
+    lines=raw(d/"native-stages.txt").splitlines()
+    backs=[(int(m[1]),m[2]) for line in lines if (m:=re.fullmatch(r"(\d+) actual actual physical Back on native DocumentsUI (.+)",line))]
+    require(len(backs)==2,"Actual exactly two provider Back timestamps required")
+    pid=result["actualPid"];answer={}
+    for index,(letter,owner,draft,journal_hash,media_hash) in enumerate((
+        ("a",result["actualAProvider"],result["aDraftId"],hs["aPicker"],hs["aMedia"]),
+        ("b",result["actualBProvider"],result["bDraftId"],hs["aAfter"],hs["bMedia"]))):
+        stem=letter+"-picker-documents";samples={}
+        for role in ("capture","back"):
+            prefix=stem+"-"+role+"-focus";raw_dump=b(d/(prefix+".txt"));dump=raw_dump.decode("utf-8",errors="strict");v=obj(d/(prefix+".json"))
+            require(set(v)=={"actualOwner","actualRootWindowId","actualRootBounds","actualActivityState","actualActivityFocused","actualDraftId","actualPid","actualUptimeMillis","actualWindowDumpSHA256","actualAxEnumerationAvailable","actualAccessibilityWindows"} and v["actualOwner"]==owner and owner in PROVIDERS and type(v["actualRootWindowId"]) is int and v["actualRootWindowId"]>=0 and v["actualRootBounds"]==[0,0,891,1980] and v["actualActivityState"]=="STARTED" and v["actualActivityFocused"] is False and v["actualDraftId"]==draft and type(v["actualPid"]) is int and v["actualPid"]==pid and type(v["actualUptimeMillis"]) is int and v["actualUptimeMillis"]>0 and v["actualWindowDumpSHA256"]==digest(raw_dump),"Actual current full AX root/paused source Activity/raw window focus proof invalid")
+            component=re.escape(owner+"/com.android.documentsui.picker.PickActivity");raw_lines=[line.strip() for line in dump.splitlines()]
+            focus=[line for line in raw_lines if line.startswith("mCurrentFocus=")];app=[line for line in raw_lines if line.startswith("mFocusedApp=")];display=[line for line in raw_lines if line.startswith("mTopFocusedDisplayId=")]
+            require(len(focus)==len(app)==1 and re.fullmatch(r"mCurrentFocus=Window\{[^\r\n]+ u0 "+component+r"\}",focus[0]) and re.fullmatch(r"mFocusedApp=ActivityRecord\{[^\r\n]+ u0 "+component+r" t[0-9]+\}",app[0]) and display==["mTopFocusedDisplayId=0"],"Actual WindowManager current focused provider PickActivity and display differ")
+            ax=v["actualAccessibilityWindows"];require(type(v["actualAxEnumerationAvailable"]) is bool and isinstance(ax,list) and (v["actualAxEnumerationAvailable"] or not ax),"Actual AX window enumeration diagnostic invalid")
+            for window in ax:
+                require(set(window)=={"id","type","active","focused","package"} and type(window["id"]) is int and type(window["type"]) is int and type(window["active"]) is bool and type(window["focused"]) is bool and (window["package"] is None or isinstance(window["package"],str)),"Actual AX window enumeration row invalid")
+            samples[role]=v
+        dwell=obj(d/(stem+"-focus-dwell.json"));require(set(dwell)=={"actualOwner","actualPid","actualDraftId","actualStartUptimeMillis","actualEndUptimeMillis","actualSamples","actualJournalSHA256","actualMediaSHA256"} and dwell["actualOwner"]==owner and dwell["actualPid"]==pid and dwell["actualDraftId"]==draft and dwell["actualJournalSHA256"]==journal_hash and dwell["actualMediaSHA256"]==media_hash,"Actual continuous provider/raw owner dwell proof differs")
+        require(all(type(dwell[k]) is int for k in ("actualStartUptimeMillis","actualEndUptimeMillis","actualSamples")) and dwell["actualSamples"]>=2 and dwell["actualEndUptimeMillis"]-dwell["actualStartUptimeMillis"]>=2500 and samples["capture"]["actualUptimeMillis"]<=dwell["actualStartUptimeMillis"]<=dwell["actualEndUptimeMillis"]<=samples["back"]["actualUptimeMillis"]<=backs[index][0] and backs[index][0]-samples["back"]["actualUptimeMillis"]<=5000 and backs[index][1]==owner,"Actual continuous2.5s current provider proof and single Back order differs")
+        hier=raw(d/(stem+"-hierarchy.txt"));require(hier.splitlines()[0]=="actual foreground package="+owner and re.search(r"(?m)^android\.widget\.FrameLayout .*bounds=\[0,0\]\[891,1980\]",hier),"Actual full native DocumentsUI root hierarchy differs")
+        answer[letter]=dict(actualOwner=owner,actualSamples=dwell["actualSamples"],actualDurationMillis=dwell["actualEndUptimeMillis"]-dwell["actualStartUptimeMillis"],actualCaptureWindowSHA256=samples["capture"]["actualWindowDumpSHA256"],actualBeforeBackWindowSHA256=samples["back"]["actualWindowDumpSHA256"],actualAXWindowEnumerationAvailable=[samples[x]["actualAxEnumerationAvailable"] for x in ("capture","back")],actualBackUptime=backs[index][0])
+    return answer
 def captures(d,result):
     expected={"a-picker-documents":(result["actualAProvider"],()),
               "a-after-cancel-actual-editor":("com.grapsee.notes",(A[0],"Earlier A current writing")),
@@ -206,7 +230,7 @@ def case(d,theme):
     require(raw(d/"runner-status.txt").strip()==raw(d/"native-log-status.txt").strip()=="0","Actual complete observer/native status invalid")
     retry=D.verify_desk_external_retry(d,guest["guest"]);g=dict(guest["guest"],externalLauncherRetry=retry) if retry else guest["guest"]
     result,data,hs,rec=prove_records(d)
-    return dict(passed=True,guest=g,native=guest["proof"],records=result,rawDigests=hs,observer=prove_host(d,g,guest["proof"]["process"],data,hs,rec,result),captures=captures(d,result))
+    return dict(passed=True,guest=g,native=guest["proof"],records=result,rawDigests=hs,observer=prove_host(d,g,guest["proof"]["process"],data,hs,rec,result),captures=captures(d,result),actualProviderFocus=prove_picker_focus(d,result,hs))
 
 def seal(root,revision):
     errors=[];cases={}

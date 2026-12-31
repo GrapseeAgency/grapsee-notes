@@ -14,6 +14,12 @@ internal sealed interface ActiveRecoveryRead {
         val canResume:Boolean get()=notebookStatus==ActiveDraftRecoveryBaseStatus.EDITABLE&&exactCheckpointBase&&sameEditorCheckpointOwners
     }
 }
+/** A fresh read is an actual new rendered authorization, even when the
+ * durable record and every displayed field compare structurally equal.
+ * Compose must retain its new reference so a current modal can act and an
+ * old rendered Desk/modal request cannot. This is transient UI state only. */
+internal fun activeRecoveryReadState():androidx.compose.runtime.MutableState<ActiveRecoveryRead> =
+    androidx.compose.runtime.mutableStateOf(ActiveRecoveryRead.Loading,androidx.compose.runtime.referentialEqualityPolicy())
 internal class ActiveRecoveryPrompt(val shown:ActiveRecoveryRead)
 internal sealed interface ActiveEditorRecoveryStatus {
     data object Idle:ActiveEditorRecoveryStatus

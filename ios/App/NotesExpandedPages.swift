@@ -226,8 +226,7 @@ struct ExpandedNotesPage: View {
     @State private var paperSettingsSheet:String?
     @State private var paperProfileDraft=""
     @State private var paperStorageBytes:Int64?
-    @State private var paperBackupData:Data?
-    @State private var paperBackupExport=false
+    @State private var paperBackupSheet:PaperNotebookBackupSheetRequest?
     @AppStorage("grapsee.profile.name") private var paperProfileName=""
     @AppStorage("grapsee.appearance.style") private var paperAppearanceStyle="paper"
     @AppStorage("grapsee.appearance.mode") private var paperAppearanceMode="system"
@@ -340,6 +339,8 @@ struct ExpandedNotesPage: View {
     @State private var paperFavoritesEditing=false
     @State private var paperPinnedNameOrder=false
     @State private var paperPinnedSortPresented=false
+    @State private var paperArchiveSortOwner:UUID?
+    @State private var paperArchiveSortPresented=false
     @State private var collectionFilterVisible = false
     @State private var collectionFilterText = ""
     @FocusState private var collectionFilterFocused: Bool
@@ -505,13 +506,14 @@ struct ExpandedNotesPage: View {
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
         }
-        .onDisappear{pageActive=false;paperPhotoToken=nil;paperFolderCatalogueOwner=nil;invalidatePaperFolderForm();paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
+        .onDisappear{pageActive=false;paperBackupSheet=nil;paperArchiveSortOwner=nil;paperArchiveSortPresented=false;paperPhotoToken=nil;paperFolderCatalogueOwner=nil;invalidatePaperFolderForm();paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
         .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
+            paperBackupSheet=nil
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
             paperFavoritesEditing=false;paperPinnedNameOrder=false;paperPinnedSortPresented=false
-            paperArchiveFolderFilter = .all
+            paperArchiveFolderFilter = .all;paperArchiveSortOwner=nil;paperArchiveSortPresented=false
             searchFocused=false;paperSearchNativeFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()
             invalidatePaperFolderForm()
         }
@@ -538,7 +540,13 @@ struct ExpandedNotesPage: View {
                 remove:{selected in try await onRemoveAttachment(selected.note.id,selected.file)},
                 saveDerivative:{selected,name,data in try await onAddPaperDerivative(selected.note.id,selected.file,name,data)})
         }
-        .fileExporter(isPresented:$paperBackupExport,document:paperBackupData.map(PaperExportFile.init),contentType:.json,defaultFilename:"Grapsee-notebook.json"){_ in paperBackupData=nil}
+        .sheet(item:$paperBackupSheet){request in
+            PaperNotebookBackupView(p:paperPalette,
+                current:{paperBackupSheet?.id==request.id && destination == .settings && pageActive},
+                capture:{(book.store,book.snapshotValue)},
+                header:{paperHeader("Backup",back:{if paperBackupSheet?.id==request.id{paperBackupSheet=nil}})})
+                .id(request.id)
+        }
         .sheet(item:$paperBinRemap){entry in paperBinRemapSheet(entry)}
         .sheet(isPresented:$paperCompareVersion){paperComparisonSheet}
         .sheet(isPresented:Binding(get:{paperSettingsSheet != nil},set:{if !$0{paperSettingsSheet=nil}})){paperSettingsDetail}
@@ -1889,24 +1897,65 @@ struct ExpandedNotesPage: View {
     private func paperSortBar(archiveDates:Bool=false)->some View{
         let dateLabel=archiveDates ? "Date archived":"Last edited"
         let selectedLabel=order==1 ? "Title A–Z":order==2 ? "Oldest first":dateLabel
+        let renderedOwner=paperArchiveSortOwner
         return HStack(spacing:0){
-            Menu{
-                Button(dateLabel){order=0}.accessibilityIdentifier(archiveDates ? "paper-archive-sort-date":"paper-organize-sort-edited")
-                Button("Title A–Z"){order=1}.accessibilityIdentifier("paper-organize-sort-title")
-                Button("Oldest first"){order=2}.accessibilityIdentifier("paper-organize-sort-oldest")
-            }label:{
-                HStack(spacing:5){
-                    GrapseePaperIcon(name:"ArrowDownWideNarrow",size:18,color:paperPalette.text)
-                    PaperCopy(value:selectedLabel,size:13,bold:true,color:paperPalette.text)
-                    GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.secondary)
-                }.frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("paper-organize-sort").accessibilityValue(selectedLabel)
+            if archiveDates{
+                Button{
+                    guard pageActive,destination == .archive,paperArchiveSortOwner==nil else{return}
+                    paperArchiveSortOwner=UUID();paperArchiveSortPresented=true
+                }label:{paperOrganizeSortLabel(selectedLabel)}
+                    .accessibilityIdentifier("paper-organize-sort").accessibilityValue(selectedLabel)
+                    .popover(isPresented:Binding(get:{paperArchiveSortPresented && renderedOwner != nil && paperArchiveSortOwner==renderedOwner},set:{shown in
+                        if !shown,let renderedOwner,paperArchiveSortOwner==renderedOwner{paperArchiveSortPresented=false;paperArchiveSortOwner=nil}
+                    }),attachmentAnchor:.rect(.bounds),arrowEdge:.top){
+                        if let owner=renderedOwner,paperArchiveSortOwner==owner{
+                            if #available(iOS 16.4,*){paperArchiveSortChoices(owner:owner).presentationCompactAdaptation(.popover)}
+                            else{paperArchiveSortChoices(owner:owner).presentationDetents([.medium])}
+                        }
+                    }
+            }else{
+                Menu{
+                    Button(dateLabel){order=0}.accessibilityIdentifier("paper-organize-sort-edited")
+                    Button("Title A–Z"){order=1}.accessibilityIdentifier("paper-organize-sort-title")
+                    Button("Oldest first"){order=2}.accessibilityIdentifier("paper-organize-sort-oldest")
+                }label:{paperOrganizeSortLabel(selectedLabel)}
+                    .accessibilityIdentifier("paper-organize-sort").accessibilityValue(selectedLabel)
+            }
             Spacer()
             paperIconButton("LayoutGrid",label:"Grid view",id:"paper-organize-grid",color:grid ? paperPalette.action:paperPalette.secondary){grid=true}
                 .accessibilityAddTraits(grid ? .isSelected:[])
             paperIconButton("List",label:"List view",id:"paper-organize-list",color:grid ? paperPalette.secondary:paperPalette.action){grid=false}
                 .accessibilityAddTraits(!grid ? .isSelected:[])
         }
+    }
+    private func paperOrganizeSortLabel(_ selectedLabel:String)->some View{
+        HStack(spacing:5){
+            GrapseePaperIcon(name:"ArrowDownWideNarrow",size:18,color:paperPalette.text)
+            PaperCopy(value:selectedLabel,size:13,bold:true,color:paperPalette.text)
+            GrapseePaperIcon(name:"ChevronDown",size:13,color:paperPalette.secondary)
+        }.frame(minHeight:44).contentShape(Rectangle())
+    }
+    private func paperArchiveSortChoices(owner:UUID)->some View{
+        VStack(spacing:0){
+            paperArchiveSortChoice("Date archived",id:"paper-archive-sort-date",value:0,owner:owner)
+            paperOrganizingRule()
+            paperArchiveSortChoice("Title A–Z",id:"paper-organize-sort-title",value:1,owner:owner)
+            paperOrganizingRule()
+            paperArchiveSortChoice("Oldest first",id:"paper-organize-sort-oldest",value:2,owner:owner)
+        }.padding(.horizontal,14).padding(.vertical,5).frame(minWidth:220)
+            .foregroundStyle(paperPalette.text).background(paperPalette.surface).buttonStyle(.plain)
+    }
+    private func paperArchiveSortChoice(_ title:String,id:String,value:Int,owner:UUID)->some View{
+        Button{
+            guard pageActive,destination == .archive,paperArchiveSortPresented,paperArchiveSortOwner==owner else{return}
+            order=value;paperArchiveSortPresented=false;paperArchiveSortOwner=nil
+        }label:{
+            HStack{
+                PaperCopy(value:title,size:15,color:paperPalette.text)
+                Spacer()
+                if order==value{GrapseePaperIcon(name:"Check",size:17,color:paperPalette.action).accessibilityHidden(true)}
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityIdentifier(id).accessibilityAddTraits(order==value ? .isSelected:[])
     }
     private func paperBookCard(_ note:Note)->some View{
         Button{onRead(note)}label:{
@@ -2747,7 +2796,10 @@ struct ExpandedNotesPage: View {
             paperSettingsRow("Language",glyph:"Languages",value:"English",id:"paper-settings-language"){paperSettingsSheet="language"}
             paperPageHeading("Your notes").padding(.top,24)
             paperSettingsRow("Privacy and security",glyph:"LockKeyhole",id:"paper-settings-privacy"){paperSettingsSheet="privacy"}
-            paperSettingsRow("Sync and backup",glyph:"Cloud",id:"paper-settings-backup"){paperSettingsSheet="backup"}
+            paperSettingsRow("Sync and backup",glyph:"Cloud",id:"paper-settings-backup"){
+                guard pageActive,destination == .settings,paperBackupSheet==nil,paperSettingsSheet==nil else{return}
+                paperBackupSheet=PaperNotebookBackupSheetRequest()
+            }
             paperSettingsRow("Storage",glyph:"HardDrive",value:paperStorageBytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "Reading…",id:"paper-settings-storage"){paperSettingsSheet="storage"}
             paperSettingsRow("Help and feedback",glyph:"CircleHelp",id:"paper-settings-help"){paperSettingsSheet="help"}.padding(.top,23)
             PaperCopy(value:"Grapsee Notes",size:12,bold:true,color:paperPalette.secondary).frame(maxWidth:.infinity).padding(.top,15)
@@ -2797,10 +2849,6 @@ struct ExpandedNotesPage: View {
                     case "privacy":
                         PaperCopy(value:"Private by design",size:19,bold:true,color:paperPalette.text)
                         PaperCopy(value:"Your notebook, attachments, drawings and local reminders stay on this device. Camera, speech and notifications are used only for the actions you choose. Grapsee does not synchronize your notebook to a cloud account.",size:14,color:paperPalette.secondary)
-                    case "backup":
-                        PaperCopy(value:"Local notebook",size:19,bold:true,color:paperPalette.text)
-                        PaperCopy(value:"Cloud synchronization is not available. You can save an actual local copy of the notebook file including notes, folders, archive, Bin and saved versions. Separate drafts, reminders and template preferences are not part of this copy.",size:14,color:paperPalette.secondary)
-                        Button("Export notebook file"){preparePaperBackup()}.frame(minHeight:44).accessibilityIdentifier("paper-backup-export")
                     case "storage":
                         PaperCopy(value:"Notebook storage",size:19,bold:true,color:paperPalette.text)
                         PaperCopy(value:paperStorageBytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "Size unavailable",size:24,bold:true,color:paperPalette.action)
@@ -2814,19 +2862,6 @@ struct ExpandedNotesPage: View {
                 }.padding(.horizontal,22)
             }
         }.background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain)
-    }
-    private func preparePaperBackup(){
-        let url=book.store.url
-        run("Preparing notebook copy…",{
-            let data=try await Task.detached(priority:.utility){()->Data in
-                let values=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey])
-                guard values.isRegularFile==true,let size=values.fileSize,size>0,size<=64*1024*1024 else{throw NotesError.invalidMetadata}
-                let data=try Data(contentsOf:url)
-                guard data.count==size else{throw NotesError.changedOnDisk}
-                return data
-            }.value
-            paperBackupData=data
-        },onSuccess:{paperSettingsSheet=nil;DispatchQueue.main.async{paperBackupExport=true}})
     }
     private func paperAppearanceToggle(_ title:String,icon:String,id:String,value:Binding<Bool>,rowSpacing:CGFloat=8)->some View{
         // The whole visible row is the real control, not the native switch's
@@ -4689,6 +4724,169 @@ private struct PaperAttachmentLibraryRow:View{
         }
     }
 }
+// This presentation owns only the notebook copy operation. The normal
+// settings sheet and every other share/export route remain independent.
+private struct PaperNotebookBackupSheetRequest:Identifiable{let id=UUID()}
+private struct PaperNotebookBackupRequest:Identifiable,Sendable{let id:UUID;let bytes:Data}
+
+@MainActor private struct PaperNotebookBackupView<Header:View>:View{
+    let p:GrapseePaperPalette
+    let current:()->Bool
+    let capture:()->(FileNotesStore,NotesSnapshot)
+    @ViewBuilder let header:()->Header
+    @State private var flow=PaperNotebookExportLifecycle()
+    @State private var request:PaperNotebookBackupRequest?
+    @State private var receipt:String?
+
+    private var busy:Bool{flow.phase != .idle}
+    private var progress:String?{
+        switch flow.phase{
+        case .idle:return nil
+        case .preparing:return "Preparing notebook copy…"
+        case .presenting:return "Choose where to save the notebook copy."
+        case .verifying:return "Checking the saved copy…"
+        }
+    }
+    var body:some View{
+        let renderedOwner=flow.actionOwner
+        VStack(alignment:.leading,spacing:16){
+            header()
+            ScrollView{
+                VStack(alignment:.leading,spacing:18){
+                    PaperCopy(value:"Local notebook",size:19,bold:true,color:p.text)
+                    PaperCopy(value:"Cloud synchronization is not available. Export an actual local notebook copy with notes, folders, attachments, archive, Bin and saved versions. Separate drafts, interrupted media, recovery copies, reminders, template preferences and installed artwork packs are not included.",size:14,color:p.secondary)
+                    Button{prepare(renderedOwner:renderedOwner)}label:{
+                        Text("Export notebook file").frame(minHeight:44).contentShape(Rectangle())
+                    }.disabled(busy).accessibilityIdentifier("paper-backup-export")
+                    if let progress{
+                        HStack(spacing:8){
+                            if case .presenting = flow.phase{}else{ProgressView()}
+                            Text(progress)
+                        }
+                            .font(.subheadline).foregroundColor(p.secondary).accessibilityIdentifier("paper-backup-progress")
+                    }
+                    if let receipt{
+                        PaperCopy(value:receipt,size:14,color:p.text).accessibilityIdentifier("paper-backup-receipt")
+                    }
+                }.padding(.horizontal,22)
+            }
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .overlay(alignment:.topLeading){
+                if let request{
+                    PaperNotebookExportPresenter(request:request,
+                        active:{current() && flow.phase == .presenting(request.id)},
+                        completion:{result in complete(request,result:result)},
+                        cancellation:{cancel(request.id)},dismissed:{awaitReceipt(request.id)})
+                        .id(request.id)
+                }
+            }
+    }
+    private func prepare(renderedOwner:UUID){
+        guard current(),let id=flow.begin(renderedOwner:renderedOwner) else{return}
+        receipt=nil
+        let (store,expected)=capture()
+        Task{
+            do{
+                let bytes=try await Task.detached(priority:.utility){
+                    try store.validatedExportBytes(expected:expected,maximumBytes:64*1024*1024)
+                }.value
+                guard current(),flow.prepared(id) else{return}
+                request=PaperNotebookBackupRequest(id:id,bytes:bytes)
+            }catch{
+                guard current(),flow.finish(.preparing(id)) else{return}
+                if let error=error as? PaperNotebookExportError{receipt=error.localizedDescription}
+                else if (error as? NotesError) == .changedOnDisk{receipt="The saved notebook changed. Reopen Settings and try again. No copy was exported."}
+                else{receipt="Could not prepare a valid saved notebook copy. No copy was exported. The original notebook was not changed by this operation."}
+            }
+        }
+    }
+    private func cancel(_ id:UUID){
+        guard current(),request?.id==id,flow.finish(.presenting(id)) else{return}
+        request=nil;receipt="Export canceled. The original notebook was not changed by this operation."
+    }
+    private func awaitReceipt(_ id:UUID){
+        // The legacy iOS 16 binding falls before onCompletion, and it has
+        // no cancellation callback. Never treat that transition as success
+        // or guess whether it was canceled or a late provider response.
+        Task{
+            try? await Task.sleep(nanoseconds:30_000_000_000)
+            guard current(),request?.id==id,flow.finish(.presenting(id)) else{return}
+            request=nil;receipt="No save confirmation was received. Check the selected destination before relying on a copy. The original notebook was not changed by this operation."
+        }
+    }
+    private func complete(_ completed:PaperNotebookBackupRequest,result:Result<URL,Error>){
+        guard current(),request?.id==completed.id,flow.phase == .presenting(completed.id) else{return}
+        let id=completed.id
+        // Clear the actual matching presentation before a late Binding
+        // setter or native callback could reach a subsequent request.
+        request=nil
+        switch result{
+        case .failure:
+            guard flow.finish(.presenting(id)) else{return}
+            receipt="The provider did not report a successful export. The original notebook was not changed by this operation."
+        case .success(let url):
+            guard flow.verify(id) else{return}
+            Task{
+                let verified=await Task.detached(priority:.utility){
+                    PaperNotebookBackupReadback.verify(url,expected:completed.bytes)
+                }.value
+                guard current(),flow.finish(.verifying(id)) else{return}
+                switch verified{
+                case .verified:receipt="Notebook copy saved and verified. The exported bytes match the prepared saved notebook exactly."
+                case .different:receipt="The provider reported that the copy was saved, but its contents did not match the prepared notebook. Do not rely on this copy."
+                case .unavailable:receipt=PaperNotebookBackupReadback.unverifiedMessage
+                }
+            }
+            Task{
+                try? await Task.sleep(nanoseconds:30_000_000_000)
+                guard current(),flow.finish(.verifying(id)) else{return}
+                receipt=PaperNotebookBackupReadback.unverifiedMessage
+            }
+        }
+    }
+}
+
+@MainActor private struct PaperNotebookExportPresenter:View{
+    let request:PaperNotebookBackupRequest
+    let active:()->Bool
+    let completion:(Result<URL,Error>)->Void
+    let cancellation:()->Void
+    let dismissed:()->Void
+    @State private var presented=false
+    private var nativePresentation:Binding<Bool>{Binding(get:{active() && presented},set:{value in
+        guard active() else{return}
+        let fell=presented && !value;presented=value
+        if fell{dismissed()}
+    })}
+    private var anchor:some View{
+        Color.clear.frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
+            .task{guard !Task.isCancelled,active() else{return};presented=true}
+    }
+    var body:some View{
+        if #available(iOS 17.0,*){
+            anchor.fileExporter(isPresented:nativePresentation,document:PaperExportFile(request.bytes),contentTypes:[.json],defaultFilename:"Grapsee-notebook.json",onCompletion:completion,onCancellation:cancellation)
+        }else{
+            anchor.fileExporter(isPresented:nativePresentation,document:PaperExportFile(request.bytes),contentType:.json,defaultFilename:"Grapsee-notebook.json",onCompletion:completion)
+        }
+    }
+}
+private enum PaperNotebookBackupReadback{
+    static let unverifiedMessage="The provider reported that the copy was saved, but its contents could not be verified. The original notebook was not changed by this operation."
+    // The returned actual user-selected output is the sole authorized URL.
+    // No external writes, directory enumeration, or fallback destination.
+    static func verify(_ selected:URL,expected:Data)->PaperNotebookCopyVerification{
+        guard selected.isFileURL else{return .unavailable}
+        let scoped=selected.startAccessingSecurityScopedResource()
+        defer{if scoped{selected.stopAccessingSecurityScopedResource()}}
+        var coordinationError:NSError?,result:PaperNotebookCopyVerification = .unavailable
+        NSFileCoordinator().coordinate(readingItemAt:selected,options:.withoutChanges,error:&coordinationError){url in
+            do{result=try inspectPaperNotebookCopy(at:url,expected:expected)}
+            catch{result = .unavailable}
+        }
+        return coordinationError==nil ? result:.unavailable
+    }
+}
+
 private struct PaperExportFile:FileDocument{
     static var readableContentTypes:[UTType]{[.data]}
     let data:Data

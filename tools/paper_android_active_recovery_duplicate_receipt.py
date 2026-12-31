@@ -175,7 +175,9 @@ def case(d,theme):
     require(raw(d/"runner-status.txt").strip()==raw(d/"native-log-status.txt").strip()=="0","Actual complete observer/native status invalid")
     retry=D.verify_desk_external_retry(d,guest["guest"]);g=dict(guest["guest"],externalLauncherRetry=retry) if retry else guest["guest"]
     result,data,hs,actions=prove_records(d)
-    return dict(passed=True,guest=g,native=guest["proof"],records=result,rendered=actions,rawDigests=hs,observer=prove_host(d,g,guest["proof"]["process"],data,hs),captures=captures(d))
+    identity=J.prove_pre_action_read_identity(d,"committed-pre-discard-read-identity.json","discard",guest["proof"]["process"],strict_json(data["journal"]),
+        {"notebook":hs["book"],"journal":hs["journal"],"explicit":hs["explicit"],"media":hs["media"]})
+    return dict(passed=True,guest=g,native=guest["proof"],records=result,rendered=actions,rawDigests=hs,observer=prove_host(d,g,guest["proof"]["process"],data,hs),preActionReadIdentity=identity,captures=captures(d))
 
 def seal(root,revision):
     errors=[];cases={}

@@ -18,6 +18,12 @@ private enum StoredPresetKind:String,Hashable,Sendable{case brush,vector,effect,
 private struct PresetCard:Identifiable,Equatable{
     let id:String,name:String,subtitle:String,kind:StoredPresetKind
 }
+private enum PaperPresetRecord:Equatable{
+    case brush(AdvancedBrushProfile),vector(AdvancedVectorPreset),effect(AdvancedEffectPreset),toolSet(AdvancedToolSet),layout(AdvancedLayoutPreset)
+}
+private struct PaperPresetDeleteRequest:Equatable{
+    let id=UUID();let owner:UUID;let item:PresetCard;let record:PaperPresetRecord
+}
 private struct PresetPortableFile:FileDocument{
     static var readableContentTypes:[UTType]{[.json]}
     let data:Data
@@ -42,21 +48,29 @@ struct AdvancedPresetsWorkspace:View{
     let paperZoom:Double
     let paperFullTools:Bool
     @Environment(\.grapseePaperEnabled) private var paper
+    @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
     @State private var paperSearch=false
     @State private var paperMore=false
     @State private var paperPreviewReceipts:[String:PaperBrushRenderReceipt]=[:]
-    @State private var paperDraft=AdvancedBrushSettings()
-    @State private var paperOriginal:AdvancedBrushProfile?
-    @State private var paperSourceID=""
-    @State private var paperIncludeColour=false
-    @State private var paperPendingSave:PaperPresetSaveCandidate?
-    private struct PaperPresetSaveCandidate{
-        let original:AdvancedBrushProfile
-        let sourceID:String?
-        let settings:AdvancedBrushSettings
-        let includeColour:Bool
-    }
+    @State private var paperSession:PaperBrushPresetDraft?
+    @State private var paperSelectedRecord:PaperPresetRecord?
+    @State private var paperEmptyOwner=UUID()
+    @State private var paperExitOwner=UUID()
+    @State private var paperViewActive=false
+    @State private var paperCreationOwner:UUID?
+    @State private var paperCreationColour=false
+    @State private var paperCreationTarget:PaperPresetRecord?
+    @State private var paperCreationBase:DrawingDocument?
+    @State private var paperCreationSelection:Set<String>?
+    @State private var paperDeleteRequest:PaperPresetDeleteRequest?
+    @State private var paperPendingSave:PaperBrushPresetDraft?
+    private var paperEditing:Bool{paper && !paperFullTools}
+    private var paperOwner:UUID{paperSession?.incarnation ?? paperEmptyOwner}
+    private var paperOriginal:AdvancedBrushProfile?{paperSession?.saved}
+    private var paperSourceID:String{paperSession?.values.source.id ?? ""}
+    private var paperIncludeColour:Bool{paperSession?.values.includeColour ?? false}
+    private var paperModalOpen:Bool{creating || duplicating || creatingCollection || removing || importFormatOpen || exportFormatOpen || tagEditingId != nil || showDeviceLibrary || importing || exporting || shareFile != nil}
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var tab:PresetStudioTab = .mine
     @State private var editorTab:PresetEditorTab = .settings
@@ -67,6 +81,8 @@ struct AdvancedPresetsWorkspace:View{
     @State private var collectionId:String?
     @State private var activeTag:String?
     @State private var tagEditingId:String?
+    @State private var paperTagOwner:UUID?
+    @State private var paperTagRecord:PaperPresetRecord?
     @State private var tagDraft:[String]=[]
     @State private var tagInput=""
     @FocusState private var tagInputFocused:Bool
@@ -99,7 +115,10 @@ struct AdvancedPresetsWorkspace:View{
     @FocusState private var nameFocused:Bool
     private var brushState:AdvancedBrushState{engine.advancedBrushState}
     private var state:AdvancedToolPresetState{engine.document.advancedToolPresetState ?? AdvancedToolPresetState()}
-    private var profile:AdvancedBrushProfile{brushState.selectedProfile}
+    private var profile:AdvancedBrushProfile{
+        if paperEditing,let draft=paperSession{return paperPreviewProfile(draft.saved)}
+        return brushState.selectedProfile
+    }
     private var records:[PresetCard]{
         let brushes=(tab == .mine ? brushState.custom+brushState.imported:brushState.allProfiles).map{PresetCard(id:$0.id,name:$0.name,subtitle:$0.category,kind:.brush)}
         let vectors=state.vectorPresets.map{PresetCard(id:$0.id,name:$0.name,subtitle:"Vector · Geometry",kind:.vector)}
@@ -137,9 +156,24 @@ struct AdvancedPresetsWorkspace:View{
             if exportFormatOpen{exportFormatOverlay}
             if tagEditingId != nil{tagEditorOverlay}
             if !message.isEmpty{VStack{Spacer();Text(message).font(.caption).padding(9).modifier(ModernStudioPlate(radius:10)).padding(8).accessibilityIdentifier("advanced-presets-feedback")}.allowsHitTesting(false)}
-        }.onAppear{if paper && !paperFullTools{paperEnsureSelection()}else{ensureSelection()}}
-            .onChange(of:tab){_ in if paper && !paperFullTools{paperEnsureSelection()}else{ensureSelection()}}
-            .onChange(of:paperFullTools){value in if !value{paperEnsureSelection(reset:true)}}
+        }.onAppear{
+            paperViewActive=true;paperExitOwner=UUID();paperEmptyOwner=UUID()
+            if let draft=paperSession{paperSession=draft.reowning()}
+            if paper{previewExitGate?.register(owner:paperExitOwner,proposal:paperExitDecision)}
+            if paperEditing{paperEnsureSelection()}else{ensureSelection()}
+        }.onDisappear{
+            paperViewActive=false;previewExitGate?.unregister(owner:paperExitOwner)
+            paperEmptyOwner=UUID()
+            if paperEditing{cancelCreation();cancelTags();removing=false;paperDeleteRequest=nil}
+        }
+            .onChange(of:tab){_ in if paperEditing{paperEnsureSelection()}else{ensureSelection()}}
+            .onChange(of:paperFullTools){value in
+                if paper{
+                    paperEmptyOwner=UUID();if let draft=paperSession{paperSession=draft.reowning()}
+                    previewExitGate?.register(owner:paperExitOwner,proposal:paperExitDecision)
+                }
+                if !value{paperEnsureSelection(reset:true)}
+            }
             .onChange(of:brushState.custom){_ in if paper && !paperFullTools{paperEnsureSelection()}}
             .onChange(of:brushState.imported){_ in if paper && !paperFullTools{paperEnsureSelection()}}
             .fileExporter(isPresented:$exporting,document:portableFile,contentType:.json,defaultFilename:importBrushes ? "Grapsee-Brush-Pack":"Grapsee-Tool-Presets"){result in if case .success = result{toast("Portable preset pack exported")};portableFile=nil}
@@ -147,16 +181,18 @@ struct AdvancedPresetsWorkspace:View{
             .sheet(item:$shareFile,onDismiss:{if let shareDirectory{try? FileManager.default.removeItem(at:shareDirectory)};shareDirectory=nil}){file in PresetShareSheet(url:file.url)}
     }
     private var paperPresetPage:some View{
-        PaperAdvancedColumns(engine:$engine,page:.presets,onPage:onPageChange,onClose:onClose,onMore:onPaperMore,showLeft:layout.left,showRight:layout.right,center:{
+        let owner=paperOwner
+        return PaperAdvancedColumns(engine:$engine,page:.presets,onPage:onPageChange,onClose:onClose,onMore:onPaperMore,showLeft:layout.left,showRight:layout.right,center:{
             PaperModernZoom(value:paperZoom){paperPresetGallery}
         },inspector:{
             ScrollView(.vertical,showsIndicators:false){
                 VStack(alignment:.leading,spacing:0){
                     if let selected{
+                        let record=paperRecord(selected)
                         HStack{
                             PaperCopy(value:selected.name,size:16.5,bold:true,color:p.text).lineLimit(2)
                             Spacer(minLength:2)
-                            Button{toggleFavorite(selected.id)}label:{
+                            Button{paperTargetAction(selected,record:record,owner:owner,needsDiscard:false){toggleFavorite(selected.id)}}label:{
                                 let favorite=engine.isAdvancedToolPresetFavorite(selected.id)
                                 GrapseePaperIcon(name:"Star",size:19,color:favorite ? p.action:p.text,fill:favorite ? p.action:nil)
                                     .frame(width:44,height:44).contentShape(Rectangle())
@@ -167,14 +203,17 @@ struct AdvancedPresetsWorkspace:View{
                             paperBrushPresetControls(original)
                         }else{
                             PaperCopy(value:selected.subtitle,size:13,color:p.secondary)
-                            PaperAdvancedPrimary(title:"Use preset",id:"advanced-preset-apply"){applySelected()}
+                            PaperAdvancedPrimary(title:"Use preset",id:"advanced-preset-apply"){paperApply(owner:owner)}
                         }
                     }else{
                         PaperCopy(value:"No preset selected",size:15,bold:true,color:p.text)
                         PaperCopy(value:"Save a preset from your actual brush or workspace settings.",size:13,color:p.secondary)
-                        PaperAdvancedPrimary(title:"Create preset",id:"advanced-preset-new-editor"){beginCreate()}
+                        PaperAdvancedPrimary(title:"Create preset",id:"advanced-preset-new-editor"){paperRequest(owner:owner){beginCreateNow()}}
                     }
-                    DisclosureGroup(isExpanded:$paperMore){
+                    DisclosureGroup(isExpanded:Binding(get:{paperMore},set:{value in
+                        guard paperAccepts(owner) else{return}
+                        if value{paperRequest(owner:owner){paperMore=true}}else{paperMore=false}
+                    })){
                         tabs;library.frame(minHeight:280);editor.frame(minHeight:260);details.frame(minHeight:280)
                         if layout.bottom{footer}
                     }label:{PaperCopy(value:"More preset tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
@@ -184,7 +223,8 @@ struct AdvancedPresetsWorkspace:View{
         })
     }
     private var paperPresetGallery:some View{
-        GeometryReader{geo in
+        let owner=paperOwner
+        return GeometryReader{geo in
             let tileWidth=geo.size.width<300 ? 1:2
             let available=Array(repeating:GridItem(.flexible(),spacing:9),count:tileWidth)
             VStack(alignment:.leading,spacing:0){
@@ -204,7 +244,7 @@ struct AdvancedPresetsWorkspace:View{
                     }
                     if filtered.isEmpty{
                         PaperCopy(value:"No matching saved presets.",size:13,color:p.secondary).padding(.vertical,14)
-                        Button("Create preset"){beginCreate()}.frame(minHeight:44).accessibilityIdentifier("paper-preset-create")
+                        Button("Create preset"){paperRequest(owner:owner){beginCreateNow()}}.frame(minHeight:44).accessibilityIdentifier("paper-preset-create")
                     }
                 }
             }.padding(.horizontal,12).padding(.vertical,5)
@@ -212,6 +252,7 @@ struct AdvancedPresetsWorkspace:View{
         }.accessibilityIdentifier("advanced-preset-library")
     }
     private func paperPresetCard(_ item:PresetCard)->some View{
+        let owner=paperOwner,record=paperRecord(item)
         let storedProfile=item.kind == .brush ? brushState.allProfiles.first(where:{$0.id==item.id}):nil
         let sample=storedProfile.map{paperPreviewProfile($0)}
         let ink=(selected?.id==item.id && !paperIncludeColour ? nil:storedProfile?.presetColor) ?? engine.brush.color
@@ -221,7 +262,7 @@ struct AdvancedPresetsWorkspace:View{
         if let sampleKey{readiness=receipt?.key==sampleKey ? (receipt?.status.rawValue ?? "Rendering"):"Rendering"}
         else{readiness="Saved "+item.kind.rawValue+" preset"}
         return HStack(spacing:0){
-            Button{paperSelect(item)}label:{
+            Button{paperChoose(item,record:record,owner:owner)}label:{
                 VStack(alignment:.leading,spacing:1){
                     if let sample{
                         AdvancedBrushSample(profile:sample,mode:"library",colour:ink,pixelWidth:380,pixelHeight:164,
@@ -233,76 +274,174 @@ struct AdvancedPresetsWorkspace:View{
                 .accessibilityValue(readiness)
                 .accessibilityAddTraits(selected?.id==item.id ? .isSelected:[])
             Menu{
-                Button("Use preset"){paperSelect(item);paperApply()}
-                Button(engine.isAdvancedToolPresetFavorite(item.id) ? "Remove favourite":"Add favourite"){toggleFavorite(item.id)}
-                Button("Duplicate"){paperSelect(item);if item.kind == .brush{paperApply(saveAsNew:true)}else{nameInput=item.name+" copy";duplicating=true}}
-                Button("Delete",role:.destructive){paperSelect(item);removing=true}
+                Button("Use preset"){paperUseTarget(item,record:record,owner:owner,saveAsNew:false)}
+                Button(engine.isAdvancedToolPresetFavorite(item.id) ? "Remove favourite":"Add favourite"){paperTargetAction(item,record:record,owner:owner,needsDiscard:false){toggleFavorite(item.id)}}
+                Button("Duplicate"){paperUseTarget(item,record:record,owner:owner,saveAsNew:true)}
+                Button("Delete",role:.destructive){paperBeginDelete(item,record:record,owner:owner)}
             }label:{
                 GrapseePaperIcon(name:"Ellipsis",size:16,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Preset options").accessibilityIdentifier("paper-preset-menu-"+item.id)
         }.frame(minHeight:96).background(selected?.id==item.id ? p.tint:p.fill,in:RoundedRectangle(cornerRadius:12))
     }
     private func paperBrushPresetControls(_ original:AdvancedBrushProfile)->some View{
-        VStack(alignment:.leading,spacing:0){
-            let profiles=brushState.allProfiles
-            let ids=profiles.map(\.id)
-            PaperAdvancedMenu(title:"Brush",items:ids,selection:paperSourceID,
+        let owner=paperOwner,profiles=brushState.allProfiles
+        return VStack(alignment:.leading,spacing:0){
+            PaperAdvancedMenu(title:"Brush",items:profiles.map(\.id),selection:paperSourceID,
                 label:{id in profiles.first(where:{$0.id==id})?.name ?? original.name},id:"paper-preset-brush",choose:{id in
-                    guard let source=profiles.first(where:{$0.id==id})else{return}
-                    paperSourceID=id;paperDraft=source.settings
+                    guard let source=profiles.first(where:{$0.id==id}),brushState.allProfiles.first(where:{$0.id==id})==source else{return}
+                    paperEdit(owner:owner){$0.source=source;$0.settings=source.settings}
                 })
-            PaperAdvancedSlider(title:"Size",value:$paperDraft.size,range:0.5...512,step:0.5,scale:1,suffix:" px",id:"advanced-preset-slider-size")
-            PaperAdvancedSlider(title:"Opacity",value:$paperDraft.opacity,range:0...1,step:0.01,id:"advanced-preset-slider-opacity")
-            PaperAdvancedToggle(title:"Include colour",value:$paperIncludeColour,id:"paper-preset-include-colour")
-            PaperAdvancedPrimary(title:"Use preset",id:"advanced-preset-apply"){paperApply()}
+            PaperAdvancedSlider(title:"Size",value:paperValueBinding(owner:owner,\.settings.size,fallback:original.settings.size),range:0.5...512,step:0.5,scale:1,suffix:" px",id:"advanced-preset-slider-size")
+            PaperAdvancedSlider(title:"Opacity",value:paperValueBinding(owner:owner,\.settings.opacity,fallback:original.settings.opacity),range:0...1,step:0.01,id:"advanced-preset-slider-opacity")
+            PaperAdvancedToggle(title:"Include colour",value:paperValueBinding(owner:owner,\.includeColour,fallback:original.presetColor != nil),id:"paper-preset-include-colour")
+            PaperAdvancedPrimary(title:"Use preset",id:"advanced-preset-apply"){paperApply(owner:owner)}
             if paperIncludeColour && original.presetColor==nil{PaperCopy(value:"This preset has no stored colour. Your current ink is retained.",size:11,color:p.secondary)}
-            Button("Save as a new preset"){
-                paperApply(saveAsNew:true)
-            }.frame(minHeight:44).accessibilityIdentifier("paper-preset-save-as")
+            Button("Save as a new preset"){paperApply(owner:owner,saveAsNew:true)}.frame(minHeight:44).accessibilityIdentifier("paper-preset-save-as")
         }
+    }
+    private func paperRecord(_ item:PresetCard)->PaperPresetRecord?{
+        switch item.kind{
+        case .brush:return brushState.allProfiles.first{$0.id==item.id}.map(PaperPresetRecord.brush)
+        case .vector:return state.vectorPresets.first{$0.id==item.id}.map(PaperPresetRecord.vector)
+        case .effect:return state.effectPresets.first{$0.id==item.id}.map(PaperPresetRecord.effect)
+        case .toolSet:return state.toolSets.first{$0.id==item.id}.map(PaperPresetRecord.toolSet)
+        case .layout:return state.layoutPresets.first{$0.id==item.id}.map(PaperPresetRecord.layout)
+        }
+    }
+    private func paperAccepts(_ owner:UUID)->Bool{
+        paperEditing && paperViewActive && paperOwner==owner && !paperModalOpen && previewExitGate?.hasPending != true
+    }
+    private func paperEdit(owner:UUID,_ change:(inout PaperBrushPresetDraft.Values)->Void){
+        guard paperAccepts(owner),var draft=paperSession,draft.edit(owner:owner,profiles:brushState.allProfiles,change) else{return}
+        paperSession=draft
+    }
+    private func paperValueBinding<T>(owner:UUID,_ path:WritableKeyPath<PaperBrushPresetDraft.Values,T>,fallback:T)->Binding<T>{
+        Binding(get:{paperSession?.incarnation==owner ? (paperSession?.values[keyPath:path] ?? fallback):fallback},set:{value in paperEdit(owner:owner){$0[keyPath:path]=value}})
+    }
+    private func paperExitDecision()->PaperPreviewExitDecision?{
+        guard paperEditing,paperViewActive,let draft=paperSession,draft.dirty else{return nil}
+        return .init(title:"Discard unapplied preset changes?",message:"Your temporary brush choices have not been applied or saved. Stay to continue editing, or discard them. Your saved preset and drawing are unchanged.",canApply:false,showsApply:false,apply:{false},discard:{
+            guard paperEditing,paperViewActive,paperSession==draft else{return false}
+            paperDiscardDraft(draft);return true
+        })
+    }
+    private func paperDiscardDraft(_ draft:PaperBrushPresetDraft){
+        if let next=draft.discarding(profiles:brushState.allProfiles),let item=records.first(where:{$0.kind == .brush && $0.id==next.saved.id}){
+            selected=item;paperSelectedRecord = .brush(next.saved);paperSession=next
+        }else{paperSelectNow(filtered.first)}
+    }
+    private func paperRequest(owner:UUID,_ action:@escaping()->Void){
+        guard paperAccepts(owner) else{return}
+        if paperSession?.dirty==true{
+            guard let previewExitGate else{toast("Stay here or discard the unapplied preset changes first.");return}
+            previewExitGate.request{guard paperEditing,paperViewActive,!paperModalOpen else{return};action()}
+        }else{action()}
+    }
+    private func paperTargetAction(_ item:PresetCard,record:PaperPresetRecord?,owner:UUID,needsDiscard:Bool=true,_ action:@escaping()->Void){
+        guard paperAccepts(owner),let record,paperRecord(item)==record else{if paperAccepts(owner){toast("The saved preset changed. Select it again.")};return}
+        let perform={
+            guard paperEditing,paperViewActive,paperRecord(item)==record else{toast("The saved preset changed. Select it again.");return}
+            action()
+        }
+        if needsDiscard{paperRequest(owner:owner,perform)}else{perform()}
     }
     private func paperEnsureSelection(reset:Bool=false){
-        if !reset,let selected,filtered.contains(where:{$0.id==selected.id}){
-            if selected.kind != .brush || brushState.allProfiles.first(where:{$0.id==selected.id})==paperOriginal{return}
+        // External store/history/filter updates may invalidate an old record,
+        // but never silently erase a genuinely pending user draft.
+        guard paperSession?.dirty != true else{return}
+        if !reset,let selected,filtered.contains(where:{$0.id==selected.id}),paperRecord(selected)==paperSelectedRecord{
+            if let draft=paperSession,draft.matchesSource(brushState.allProfiles)==false{paperSelectNow(selected)}
+            return
         }
-        if let first=filtered.first{paperSelect(first)}else{selected=nil;paperOriginal=nil}
+        paperSelectNow(filtered.first)
     }
-    private func paperSelect(_ item:PresetCard){
-        selected=item
-        if item.kind == .brush,let profile=brushState.allProfiles.first(where:{$0.id==item.id}){
-            paperOriginal=profile;paperDraft=profile.settings
-            paperSourceID=profile.sourceBrushId.flatMap{id in brushState.allProfiles.first(where:{$0.id==id})?.id} ?? profile.id
-            paperIncludeColour=profile.presetColor != nil
-        }else{paperOriginal=nil}
+    private func paperSelectNow(_ item:PresetCard?){
+        paperEmptyOwner=UUID();paperSession=nil;paperSelectedRecord=nil;selected=nil
+        guard let item,let record=paperRecord(item) else{return}
+        selected=item;paperSelectedRecord=record
+        if case .brush(let saved)=record{paperSession=PaperBrushPresetDraft(saved:saved,profiles:brushState.allProfiles)}
     }
-    private func paperApply(saveAsNew:Bool=false){
-        guard let selected else{return}
-        if selected.kind != .brush{if !saveAsNew{applySelected()};return}
-        guard let original=paperOriginal,brushState.allProfiles.first(where:{$0.id==original.id})==original else{toast("The preset changed. Select it again.");return}
-        let savedSource=original.sourceBrushId ?? original.id
-        let chosen=(paperSourceID==savedSource || paperSourceID==original.id) ? nil:paperSourceID
+    private func paperChoose(_ item:PresetCard,record:PaperPresetRecord?,owner:UUID){
+        if paperAccepts(owner),selected==item,paperSelectedRecord==record,paperRecord(item)==record{return}
+        paperTargetAction(item,record:record,owner:owner){paperSelectNow(item)}
+    }
+    private func paperUseTarget(_ item:PresetCard,record:PaperPresetRecord?,owner:UUID,saveAsNew:Bool){
+        if paperAccepts(owner),selected==item,paperSelectedRecord==record,paperRecord(item)==record{
+            if item.kind == .brush || !saveAsNew{paperApply(owner:owner,saveAsNew:saveAsNew)}else{paperDuplicateNonBrush(item,record:record)}
+            return
+        }
+        paperTargetAction(item,record:record,owner:owner){
+            paperSelectNow(item)
+            if item.kind == .brush || !saveAsNew{paperApply(owner:paperOwner,saveAsNew:saveAsNew)}else{paperDuplicateNonBrush(item,record:record)}
+        }
+    }
+    private func paperDuplicateNonBrush(_ item:PresetCard,record:PaperPresetRecord?){
+        guard paperAccepts(paperOwner),let record,paperRecord(item)==record else{return}
+        paperCaptureCreation(record:record);nameInput=item.name+" copy";duplicating=true
+    }
+    private func paperBeginDelete(_ item:PresetCard,record:PaperPresetRecord?,owner:UUID){
+        paperTargetAction(item,record:record,owner:owner){
+            guard let record,paperRecord(item)==record else{return}
+            paperSelectNow(item)
+            paperDeleteRequest=PaperPresetDeleteRequest(owner:paperOwner,item:item,record:record);removing=true
+        }
+    }
+    private func paperApply(owner:UUID,saveAsNew:Bool=false){
+        guard paperAccepts(owner),let selected,let record=paperSelectedRecord,paperRecord(selected)==record else{if paperAccepts(owner){toast("The preset changed. Select it again.")};return}
+        if selected.kind != .brush{if !saveAsNew{applySelectedNow()};return}
+        guard let draft=paperSession,draft.incarnation==owner,draft.matchesSaved(brushState.allProfiles),draft.matchesSource(brushState.allProfiles) else{toast("The saved preset or its source changed. Select it again.");return}
         if saveAsNew{
-            paperPendingSave = .init(original:original,sourceID:chosen,settings:paperDraft,includeColour:paperIncludeColour)
-            nameInput=original.name+" copy";creating=true;duplicating=false
+            paperPendingSave=draft;paperCaptureCreation(record:record)
+            nameInput=draft.saved.name+" copy";creating=true;duplicating=false
         }else{
-            guard engine.applyPaperBrushPreset(id:original.id,sourceBrushID:chosen,settings:paperDraft,includeColor:paperIncludeColour) else{toast(engine.lastError ?? "Preset could not be applied");return}
-            toast("Preset applied to the actual drawing tool")
+            var candidate=engine
+            guard let accepted=draft.accepting(owner:owner,profiles:brushState.allProfiles),draft.apply(owner:owner,to:&candidate) else{toast(candidate.lastError ?? "Preset could not be applied");return}
+            engine=candidate;paperSession=accepted;toast("Preset applied to the actual drawing tool")
         }
+    }
+    private func paperUpdateCustom(owner:UUID){
+        guard paperAccepts(owner),let draft=paperSession,draft.saved.origin=="custom",draft.matchesSaved(brushState.allProfiles),draft.matchesSource(brushState.allProfiles) else{toast("The saved preset changed. Select it again.");return}
+        var candidate=engine
+        guard draft.apply(owner:owner,to:&candidate),candidate.saveAdvancedBrush(draft.saved.name,asNew:false,includeColor:draft.values.includeColour) else{toast(candidate.lastError ?? "Brush could not be saved");return}
+        engine=candidate;paperSession=nil;paperSelectedRecord=nil
+        if let item=records.first(where:{$0.kind == .brush && $0.id==draft.saved.id}){paperSelectNow(item)}else{paperEnsureSelection(reset:true)}
+        toast("Custom brush updated")
     }
     private func paperPreviewProfile(_ saved:AdvancedBrushProfile)->AdvancedBrushProfile{
-        guard selected?.id==saved.id,paperOriginal==saved else{return saved}
-        var preview=saved;preview.settings=paperDraft
-        if let source=brushState.allProfiles.first(where:{$0.id==paperSourceID}){preview.baseToolId=source.baseToolId}
-        return preview
+        guard selected?.id==saved.id,let draft=paperSession,draft.saved==saved else{return saved}
+        var preview=saved;preview.settings=draft.values.settings;if draft.sourceOverride != nil{preview.baseToolId=draft.values.source.baseToolId};return preview
     }
     private var hero:some View{HStack(spacing:8){Image(systemName:"wand.and.stars").font(.system(size:metrics.font(45,floor:24))).foregroundStyle(modern.highlight);VStack(alignment:.leading,spacing:5){Text("Custom Tool Presets").font(.system(size:metrics.font(35,floor:22),weight:.semibold,design:.serif)).lineLimit(1);Text("Create, customise and organise drawing, brush, vector and effect presets.").font(.system(size:metrics.font(17,floor:11))).foregroundStyle(modern.secondary).lineLimit(2)};Spacer(minLength:1);ModernStudioIcon(icon:"externaldrive",label:"Library on this device",id:"advanced-presets-open-device-library",metrics:metrics){showDeviceLibrary=true};if !modern.enabled{Image("advanced_modern_presets_desk").resizable().scaledToFill().frame(width:metrics.x(610),height:max(62,metrics.x(105))).clipped().accessibilityHidden(true).allowsHitTesting(false)}}.padding(7).modifier(ModernStudioPlate(radius:14))}
-    private var tabs:some View{ScrollView(.horizontal,showsIndicators:false){HStack(spacing:5){ForEach(PresetStudioTab.allCases){item in ModernStudioButton(title:item.title,icon:item.icon,metrics:metrics,selected:tab==item,id:"advanced-presets-tab-"+item.rawValue){tab=item;category="All Presets";collectionId=nil;collectionFilter=nil;activeTag=nil;search="";selected=nil;ensureSelection()}.frame(minWidth:max(90,metrics.x(192)))}}}.padding(5).modifier(ModernStudioPlate(radius:12))}
+    private func changeTab(_ item:PresetStudioTab,owner:UUID){
+        let action={
+            tab=item;category="All Presets";collectionId=nil;collectionFilter=nil;activeTag=nil;search=""
+            if paperEditing{paperSelectNow(nil);paperEnsureSelection(reset:true)}else{selected=nil;ensureSelection()}
+        }
+        if paperEditing{paperRequest(owner:owner,action)}else{action()}
+    }
+    private func chooseCollection(_ set:AdvancedBrushCollection,owner:UUID){
+        let action={
+            if paperEditing,brushState.collections.first(where:{$0.id==set.id}) != set{toast("The preset collection changed.");return}
+            tab = .brush;search="";category="All Presets";collectionId=set.id;collectionFilter=Set(set.brushIds)
+            if paperEditing{paperSelectNow(nil);paperEnsureSelection(reset:true)}else{selected=nil;ensureSelection()}
+        }
+        if paperEditing{paperRequest(owner:owner,action)}else{action()}
+    }
+    private func newCollection(owner:UUID){
+        let action={if paperEditing{paperCaptureCreation(record:nil)};nameInput="";selectedBrushes=[];creatingCollection=true}
+        if paperEditing{paperRequest(owner:owner,action)}else{action()}
+    }
+    private func changeCategory(_ name:String,owner:UUID){
+        let action={category=name;collectionId=nil;collectionFilter=nil;if paperEditing{paperEnsureSelection(reset:true)}else{ensureSelection()}}
+        if paperEditing{paperRequest(owner:owner,action)}else{action()}
+    }
+    private var tabs:some View{let owner=paperOwner;return ScrollView(.horizontal,showsIndicators:false){HStack(spacing:5){ForEach(PresetStudioTab.allCases){item in ModernStudioButton(title:item.title,icon:item.icon,metrics:metrics,selected:tab==item,id:"advanced-presets-tab-"+item.rawValue){changeTab(item,owner:owner)}.frame(minWidth:max(90,metrics.x(192)))}}}.padding(5).modifier(ModernStudioPlate(radius:12))}
     private var library:some View{
         ModernStudioPanel(metrics:metrics,id:"advanced-preset-library",padding:9){VStack(alignment:.leading,spacing:5){HStack{Text("Preset Library (\(records.count))").font(.headline);Spacer();ModernStudioIcon(icon:"list.bullet",label:"List view",id:"advanced-presets-list",metrics:metrics,selected:!grid){grid=false};ModernStudioIcon(icon:"square.grid.2x2",label:"Grid view",id:"advanced-presets-grid",metrics:metrics,selected:grid){grid=true}};HStack{TextField("Search presets or tags",text:$search).textFieldStyle(.roundedBorder).accessibilityIdentifier("advanced-presets-search");ModernStudioIcon(icon:"star",label:"Favourites only",id:"advanced-presets-filter-favorite",metrics:metrics,selected:onlyFavorites){onlyFavorites.toggle()}};tagFilterMenu;ModernStudioRule();HStack(alignment:.top,spacing:6){categories.frame(width:max(92,metrics.x(185)));ScrollView(.vertical,showsIndicators:true){if grid{LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:6){ForEach(filtered){item in presetTile(item)}}}else{LazyVStack(spacing:4){ForEach(filtered){item in presetTile(item)}}};if filtered.isEmpty{Text("No matching saved presets. Create one from real current settings.").font(.caption).foregroundStyle(modern.secondary).padding(6)}}}.frame(maxHeight:.infinity)}}
     }
-    private var categories:some View{VStack(spacing:5){categoryButton("All Presets",count:records.count);ScrollView(.vertical,showsIndicators:false){VStack(spacing:4){ForEach(Array(Set(records.map(\.subtitle))).sorted(),id:\.self){name in categoryButton(name,count:records.filter{$0.subtitle==name}.count)};if tab == .brush || tab == .mine{ModernStudioRule();ForEach(brushState.collections){set in Button{tab = .brush;search="";category="All Presets";collectionId=set.id;collectionFilter=Set(set.brushIds);selected=nil;ensureSelection()}label:{HStack{Image(systemName:"folder");Text(set.name).font(.caption).lineLimit(1);Spacer();Text("\(set.brushIds.count)").font(.caption2)}.padding(5).modifier(ModernStudioPlate(selected:collectionId==set.id,radius:7))}.accessibilityIdentifier("advanced-preset-brush-collection-"+set.id)}}}};ModernStudioButton(title:"New Collection",icon:"plus",metrics:metrics,id:"advanced-presets-collection"){nameInput="";selectedBrushes=[];creatingCollection=true}}}
-    private func categoryButton(_ name:String,count:Int)->some View{Button{category=name;collectionId=nil;collectionFilter=nil;ensureSelection()}label:{HStack{Image(systemName:"folder").foregroundStyle(modern.highlight);Text(name).font(.system(size:metrics.font(15,floor:10))).lineLimit(1).minimumScaleFactor(0.6);Spacer(minLength:2);Text("\(count)").font(.caption2)}.padding(6).modifier(ModernStudioPlate(selected:category==name,radius:8))}.accessibilityIdentifier("advanced-presets-category-"+name.lowercased().replacingOccurrences(of:" ",with:"-"))}
-    private func presetTile(_ item:PresetCard)->some View{VStack(alignment:.leading,spacing:3){Button{select(item)}label:{VStack(alignment:.leading,spacing:4){presetPreview(item).frame(height:max(59,metrics.x(grid ? 96:63))).modifier(ModernStudioPlate(selected:selected?.id==item.id,radius:8));Text(item.name).font(.system(size:metrics.font(17,floor:11),weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7);Text(item.subtitle).font(.caption2).lineLimit(1).minimumScaleFactor(0.64)}.padding(4).contentShape(Rectangle())}.accessibilityIdentifier("advanced-preset-card-"+item.id);Button{toggleFavorite(item.id)}label:{Label(engine.isAdvancedToolPresetFavorite(item.id) ? "Favourited":"Favourite",systemImage:engine.isAdvancedToolPresetFavorite(item.id) ? "star.fill":"star").font(.caption2).foregroundStyle(modern.highlight)}.accessibilityLabel(engine.isAdvancedToolPresetFavorite(item.id) ? "Remove favourite":"Add favourite").accessibilityIdentifier("advanced-preset-favorite-"+item.id).accessibilityAddTraits(engine.isAdvancedToolPresetFavorite(item.id) ? .isSelected:[])}.padding(3).modifier(ModernStudioPlate(selected:selected?.id==item.id,radius:10))}
+    private var categories:some View{let owner=paperOwner;return VStack(spacing:5){categoryButton("All Presets",count:records.count);ScrollView(.vertical,showsIndicators:false){VStack(spacing:4){ForEach(Array(Set(records.map(\.subtitle))).sorted(),id:\.self){name in categoryButton(name,count:records.filter{$0.subtitle==name}.count)};if tab == .brush || tab == .mine{ModernStudioRule();ForEach(brushState.collections){set in Button{chooseCollection(set,owner:owner)}label:{HStack{Image(systemName:"folder");Text(set.name).font(.caption).lineLimit(1);Spacer();Text("\(set.brushIds.count)").font(.caption2)}.padding(5).modifier(ModernStudioPlate(selected:collectionId==set.id,radius:7))}.accessibilityIdentifier("advanced-preset-brush-collection-"+set.id)}}}};ModernStudioButton(title:"New Collection",icon:"plus",metrics:metrics,id:"advanced-presets-collection"){newCollection(owner:owner)}}}
+    private func categoryButton(_ name:String,count:Int)->some View{let owner=paperOwner;return Button{changeCategory(name,owner:owner)}label:{HStack{Image(systemName:"folder").foregroundStyle(modern.highlight);Text(name).font(.system(size:metrics.font(15,floor:10))).lineLimit(1).minimumScaleFactor(0.6);Spacer(minLength:2);Text("\(count)").font(.caption2)}.padding(6).modifier(ModernStudioPlate(selected:category==name,radius:8))}.accessibilityIdentifier("advanced-presets-category-"+name.lowercased().replacingOccurrences(of:" ",with:"-"))}
+    private func presetTile(_ item:PresetCard)->some View{let owner=paperOwner,record=paperRecord(item);return VStack(alignment:.leading,spacing:3){Button{if paperEditing{paperChoose(item,record:record,owner:owner)}else{select(item)}}label:{VStack(alignment:.leading,spacing:4){presetPreview(item).frame(height:max(59,metrics.x(grid ? 96:63))).modifier(ModernStudioPlate(selected:selected?.id==item.id,radius:8));Text(item.name).font(.system(size:metrics.font(17,floor:11),weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7);Text(item.subtitle).font(.caption2).lineLimit(1).minimumScaleFactor(0.64)}.padding(4).contentShape(Rectangle())}.accessibilityIdentifier("advanced-preset-card-"+item.id);Button{if paperEditing{paperTargetAction(item,record:record,owner:owner,needsDiscard:false){toggleFavorite(item.id)}}else{toggleFavorite(item.id)}}label:{Label(engine.isAdvancedToolPresetFavorite(item.id) ? "Favourited":"Favourite",systemImage:engine.isAdvancedToolPresetFavorite(item.id) ? "star.fill":"star").font(.caption2).foregroundStyle(modern.highlight)}.accessibilityLabel(engine.isAdvancedToolPresetFavorite(item.id) ? "Remove favourite":"Add favourite").accessibilityIdentifier("advanced-preset-favorite-"+item.id).accessibilityAddTraits(engine.isAdvancedToolPresetFavorite(item.id) ? .isSelected:[])}.padding(3).modifier(ModernStudioPlate(selected:selected?.id==item.id,radius:10))}
     @ViewBuilder private func presetPreview(_ item:PresetCard)->some View{
         switch item.kind{
         case .brush:if let brush=brushState.allProfiles.first(where:{$0.id==item.id}){ModernPresetBrushSample(profile:brush,mode:"library",color:engine.brush.color)}else{EmptyView()}
@@ -313,27 +452,29 @@ struct AdvancedPresetsWorkspace:View{
         }
     }
     private var editor:some View{
-        ModernStudioPanel(metrics:metrics,id:"advanced-preset-editor",padding:9){VStack(alignment:.leading,spacing:6){HStack{Image(systemName:selected?.kind == .brush ? "paintbrush":"square.grid.2x2").font(.system(size:metrics.font(34,floor:20))).foregroundStyle(modern.highlight);VStack(alignment:.leading,spacing:3){Text(selected?.name ?? "Create a Preset").font(.system(size:metrics.font(27,floor:17),weight:.semibold,design:.serif)).lineLimit(1);Text(selected?.subtitle ?? "Save real current settings").font(.caption).foregroundStyle(modern.secondary)};Spacer();if let selected{ModernStudioIcon(icon:engine.isAdvancedToolPresetFavorite(selected.id) ? "star.fill":"star",label:engine.isAdvancedToolPresetFavorite(selected.id) ? "Remove selected preset favourite":"Favourite selected preset",id:"advanced-preset-selected-favorite",metrics:metrics,selected:engine.isAdvancedToolPresetFavorite(selected.id)){toggleFavorite(selected.id)}}};if selected?.kind == .brush{brushEditor}else{otherEditor}}}
+        let owner=paperOwner,record=selected.flatMap(paperRecord)
+        return ModernStudioPanel(metrics:metrics,id:"advanced-preset-editor",padding:9){VStack(alignment:.leading,spacing:6){HStack{Image(systemName:selected?.kind == .brush ? "paintbrush":"square.grid.2x2").font(.system(size:metrics.font(34,floor:20))).foregroundStyle(modern.highlight);VStack(alignment:.leading,spacing:3){Text(selected?.name ?? "Create a Preset").font(.system(size:metrics.font(27,floor:17),weight:.semibold,design:.serif)).lineLimit(1);Text(selected?.subtitle ?? "Save real current settings").font(.caption).foregroundStyle(modern.secondary)};Spacer();if let selected{ModernStudioIcon(icon:engine.isAdvancedToolPresetFavorite(selected.id) ? "star.fill":"star",label:engine.isAdvancedToolPresetFavorite(selected.id) ? "Remove selected preset favourite":"Favourite selected preset",id:"advanced-preset-selected-favorite",metrics:metrics,selected:engine.isAdvancedToolPresetFavorite(selected.id)){if paperEditing{paperTargetAction(selected,record:record,owner:owner,needsDiscard:false){toggleFavorite(selected.id)}}else{toggleFavorite(selected.id)}}}};if selected?.kind == .brush{brushEditor}else{otherEditor}}}
     }
-    private var brushEditor:some View{VStack(spacing:6){ScrollView(.horizontal,showsIndicators:false){HStack(spacing:3){ForEach(PresetEditorTab.allCases){item in ModernStudioButton(title:item.title,metrics:metrics,selected:editorTab==item,id:"advanced-preset-editor-tab-"+item.rawValue){editorTab=item}.frame(minWidth:max(62,metrics.x(110)))}}};ModernPresetBrushSample(profile:profile,mode:previewMode,color:engine.brush.color).frame(height:max(64,metrics.x(101))).modifier(ModernStudioPlate(radius:9));ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:6){switch editorTab{case .settings:brushSettings;case .dynamics:brushDynamics;case .shape:brushShape;case .texture:brushTexture;case .advanced:brushAdvanced}}};HStack(spacing:4){ModernStudioButton(title:"Save as New",icon:"plus",metrics:metrics,selected:true,id:"advanced-preset-brush-save-new"){nameInput=profile.name+" copy";creating=true;duplicating=false};ModernStudioButton(title:"Update Custom",icon:"checkmark",metrics:metrics,id:"advanced-preset-brush-update",disabled:profile.origin != "custom"){if engine.saveAdvancedBrush(profile.name,asNew:false){ensureSelection();toast("Custom brush updated")}else{toast(engine.lastError ?? "Brush could not be saved")}}}}}
-    private var brushSettings:some View{VStack(spacing:7){Label(DrawingCatalog.find(profile.baseToolId)?.name ?? "Raster brush",systemImage:"paintbrush").font(.caption).foregroundStyle(modern.secondary);slider("Brush Size",\.size,range:0.5...512,step:0.5,id:"size",suffix:" px");slider("Opacity",\.opacity,id:"opacity");slider("Flow",\.flow,id:"flow");slider("Hardness",\.hardness,id:"hardness");slider("Spacing",\.spacing,range:0.04...1,id:"spacing");slider("Smoothing",\.smoothing,id:"smoothing");ModernStudioValue(title:"Stabilization",value:Binding(get:{profile.settings.stabilization ?? 0},set:{value in updateBrush{$0.stabilization=value}}),range:0...1,step:0.01,metrics:metrics,id:"advanced-preset-stabilization",scale:100);slider("Angle",\.angle,range:-180...180,step:1,id:"angle",suffix:"°");slider("Roundness",\.roundness,range:0.05...1,id:"roundness")}}
+    private var brushEditor:some View{let owner=paperOwner;return VStack(spacing:6){ScrollView(.horizontal,showsIndicators:false){HStack(spacing:3){ForEach(PresetEditorTab.allCases){item in ModernStudioButton(title:item.title,metrics:metrics,selected:editorTab==item,id:"advanced-preset-editor-tab-"+item.rawValue){editorTab=item}.frame(minWidth:max(62,metrics.x(110)))}}};ModernPresetBrushSample(profile:profile,mode:previewMode,color:engine.brush.color).frame(height:max(64,metrics.x(101))).modifier(ModernStudioPlate(radius:9));ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:6){switch editorTab{case .settings:brushSettings;case .dynamics:brushDynamics;case .shape:brushShape;case .texture:brushTexture;case .advanced:brushAdvanced}}};HStack(spacing:4){ModernStudioButton(title:"Save as New",icon:"plus",metrics:metrics,selected:true,id:"advanced-preset-brush-save-new"){if paperEditing{paperApply(owner:owner,saveAsNew:true)}else{nameInput=profile.name+" copy";creating=true;duplicating=false}};ModernStudioButton(title:"Update Custom",icon:"checkmark",metrics:metrics,id:"advanced-preset-brush-update",disabled:profile.origin != "custom"){if paperEditing{paperUpdateCustom(owner:owner)}else if engine.saveAdvancedBrush(profile.name,asNew:false){ensureSelection();toast("Custom brush updated")}else{toast(engine.lastError ?? "Brush could not be saved")}}}}}
+    private var brushSettings:some View{let owner=paperOwner;return VStack(spacing:7){Label(DrawingCatalog.find(profile.baseToolId)?.name ?? "Raster brush",systemImage:"paintbrush").font(.caption).foregroundStyle(modern.secondary);slider("Brush Size",\.size,range:0.5...512,step:0.5,id:"size",suffix:" px");slider("Opacity",\.opacity,id:"opacity");slider("Flow",\.flow,id:"flow");slider("Hardness",\.hardness,id:"hardness");slider("Spacing",\.spacing,range:0.04...1,id:"spacing");slider("Smoothing",\.smoothing,id:"smoothing");ModernStudioValue(title:"Stabilization",value:Binding(get:{profile.settings.stabilization ?? 0},set:{value in updateBrush(owner:owner){$0.stabilization=value}}),range:0...1,step:0.01,metrics:metrics,id:"advanced-preset-stabilization",scale:100);slider("Angle",\.angle,range:-180...180,step:1,id:"angle",suffix:"°");slider("Roundness",\.roundness,range:0.05...1,id:"roundness")}}
     private var brushDynamics:some View{VStack(spacing:7){slider("Pressure Size",\.pressureSize,id:"pressure-size");slider("Pressure Opacity",\.pressureOpacity,id:"pressure-opacity");slider("Tilt Size",\.tiltSize,id:"tilt-size");slider("Tilt Opacity",\.tiltOpacity,id:"tilt-opacity");slider("Tilt Angle",\.tiltAngle,range:0...180,step:1,id:"tilt-angle",suffix:"°");slider("Speed Size",\.speedSize,id:"speed-size");slider("Speed Opacity",\.speedOpacity,id:"speed-opacity");slider("Speed Curve",\.speedCurve,range:0.25...4,step:0.05,id:"speed-curve",suffix:"×");ModernStudioToggle(title:"Rotate with stroke",value:brushBinding(\.rotateWithStroke),id:"advanced-preset-dynamic-rotation")}}
-    private var brushShape:some View{VStack(spacing:7){ModernStudioMenu(title:"Shape",values:AdvancedBrushCatalog.shapes,selection:profile.settings.shape,label:pretty,metrics:metrics,id:"advanced-preset-shape"){value in updateBrush{$0.shape=value}};slider("Roundness",\.roundness,range:0.05...1,id:"shape-roundness");slider("Angle",\.angle,range:-180...180,step:1,id:"shape-angle",suffix:"°");ModernStudioToggle(title:"Flip X",value:brushBinding(\.flipX),id:"advanced-preset-flip-x");ModernStudioToggle(title:"Flip Y",value:brushBinding(\.flipY),id:"advanced-preset-flip-y");slider("Scatter",\.scatter,id:"scatter");slider("Jitter",\.jitter,id:"jitter")}}
-    private var brushTexture:some View{VStack(spacing:7){ModernStudioToggle(title:"Texture enabled",value:brushBinding(\.textureEnabled),id:"advanced-preset-texture-enabled");ModernStudioMenu(title:"Texture",values:AdvancedBrushCatalog.textures,selection:profile.settings.textureKind,label:pretty,metrics:metrics,id:"advanced-preset-texture-kind"){value in updateBrush{$0.textureKind=value}};ModernStudioMenu(title:"Texture blend",values:AdvancedBrushCatalog.textureBlends,selection:profile.settings.textureBlend,label:pretty,metrics:metrics,id:"advanced-preset-texture-blend"){value in updateBrush{$0.textureBlend=value}};slider("Scale",\.textureScale,range:0.2...4,step:0.05,id:"texture-scale",suffix:"×");slider("Grain",\.grainStrength,id:"grain")}}
-    private var brushAdvanced:some View{VStack(alignment:.leading,spacing:7){Text("This preset uses the actual advanced brush engine. The studio records real pressure, tilt and texture settings." ).font(.caption);ModernStudioButton(title:"Open Full Brush Editor",icon:"paintbrush",metrics:metrics,id:"advanced-preset-full-brush-editor"){onPageChange(.brushEditor)};ModernStudioButton(title:"Reset draft",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-preset-reset"){if !engine.resetAdvancedBrush(){toast("Brush could not be reset")}};HStack{ModernStudioButton(title:"Undo brush edit",icon:"arrow.uturn.backward",metrics:metrics,id:"advanced-preset-brush-undo",disabled:!engine.canUndoAdvancedBrushEdit){_ = engine.undoAdvancedBrushEdit()};ModernStudioButton(title:"Redo brush edit",icon:"arrow.uturn.forward",metrics:metrics,id:"advanced-preset-brush-redo",disabled:!engine.canRedoAdvancedBrushEdit){_ = engine.redoAdvancedBrushEdit()}}}}
-    private var otherEditor:some View{VStack(alignment:.leading,spacing:8){if let selected{presetPreview(selected).frame(height:max(95,metrics.x(176))).modifier(ModernStudioPlate(radius:9));Text("Actual saved \(selected.kind.rawValue) preset").font(.caption).foregroundStyle(modern.secondary);ModernStudioButton(title:"Apply Preset",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-apply"){applySelected()};ModernStudioButton(title:"Delete Preset",icon:"trash",metrics:metrics,id:"advanced-preset-delete"){removing=true}}else{Text("Select a saved preset, or create one from the actual current drawing state.").font(.caption).foregroundStyle(modern.secondary);ModernStudioButton(title:"Create New Preset",icon:"plus",metrics:metrics,selected:true,id:"advanced-preset-new-editor"){beginCreate()}};Spacer(minLength:1)}}
+    private var brushShape:some View{let owner=paperOwner;return VStack(spacing:7){ModernStudioMenu(title:"Shape",values:AdvancedBrushCatalog.shapes,selection:profile.settings.shape,label:pretty,metrics:metrics,id:"advanced-preset-shape"){value in updateBrush(owner:owner){$0.shape=value}};slider("Roundness",\.roundness,range:0.05...1,id:"shape-roundness");slider("Angle",\.angle,range:-180...180,step:1,id:"shape-angle",suffix:"°");ModernStudioToggle(title:"Flip X",value:brushBinding(\.flipX),id:"advanced-preset-flip-x");ModernStudioToggle(title:"Flip Y",value:brushBinding(\.flipY),id:"advanced-preset-flip-y");slider("Scatter",\.scatter,id:"scatter");slider("Jitter",\.jitter,id:"jitter")}}
+    private var brushTexture:some View{let owner=paperOwner;return VStack(spacing:7){ModernStudioToggle(title:"Texture enabled",value:brushBinding(\.textureEnabled),id:"advanced-preset-texture-enabled");ModernStudioMenu(title:"Texture",values:AdvancedBrushCatalog.textures,selection:profile.settings.textureKind,label:pretty,metrics:metrics,id:"advanced-preset-texture-kind"){value in updateBrush(owner:owner){$0.textureKind=value}};ModernStudioMenu(title:"Texture blend",values:AdvancedBrushCatalog.textureBlends,selection:profile.settings.textureBlend,label:pretty,metrics:metrics,id:"advanced-preset-texture-blend"){value in updateBrush(owner:owner){$0.textureBlend=value}};slider("Scale",\.textureScale,range:0.2...4,step:0.05,id:"texture-scale",suffix:"×");slider("Grain",\.grainStrength,id:"grain")}}
+    private var brushAdvanced:some View{let owner=paperOwner;return VStack(alignment:.leading,spacing:7){Text("This preset uses the actual advanced brush engine. The studio records real pressure, tilt and texture settings." ).font(.caption);ModernStudioButton(title:"Open Full Brush Editor",icon:"paintbrush",metrics:metrics,id:"advanced-preset-full-brush-editor"){if paperEditing{guard paperAccepts(owner) else{return}};onPageChange(.brushEditor)};ModernStudioButton(title:"Reset draft",icon:"arrow.counterclockwise",metrics:metrics,id:"advanced-preset-reset"){if paperEditing{paperRequest(owner:owner){if let draft=paperSession{paperDiscardDraft(draft)}}}else if !engine.resetAdvancedBrush(){toast("Brush could not be reset")}};HStack{ModernStudioButton(title:"Undo brush edit",icon:"arrow.uturn.backward",metrics:metrics,id:"advanced-preset-brush-undo",disabled:!engine.canUndoAdvancedBrushEdit){if paperEditing{paperRequest(owner:owner){_ = engine.undoAdvancedBrushEdit();paperEnsureSelection(reset:true)}}else{_ = engine.undoAdvancedBrushEdit()}};ModernStudioButton(title:"Redo brush edit",icon:"arrow.uturn.forward",metrics:metrics,id:"advanced-preset-brush-redo",disabled:!engine.canRedoAdvancedBrushEdit){if paperEditing{paperRequest(owner:owner){_ = engine.redoAdvancedBrushEdit();paperEnsureSelection(reset:true)}}else{_ = engine.redoAdvancedBrushEdit()}}}}}
+    private var otherEditor:some View{let owner=paperOwner,record=selected.flatMap(paperRecord);return VStack(alignment:.leading,spacing:8){if let selected{presetPreview(selected).frame(height:max(95,metrics.x(176))).modifier(ModernStudioPlate(radius:9));Text("Actual saved \(selected.kind.rawValue) preset").font(.caption).foregroundStyle(modern.secondary);ModernStudioButton(title:"Apply Preset",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-apply"){if paperEditing{paperApply(owner:owner)}else{applySelected()}};ModernStudioButton(title:"Delete Preset",icon:"trash",metrics:metrics,id:"advanced-preset-delete"){if paperEditing{paperBeginDelete(selected,record:record,owner:owner)}else{removing=true}}}else{Text("Select a saved preset, or create one from the actual current drawing state.").font(.caption).foregroundStyle(modern.secondary);ModernStudioButton(title:"Create New Preset",icon:"plus",metrics:metrics,selected:true,id:"advanced-preset-new-editor"){if paperEditing{paperRequest(owner:owner){beginCreateNow()}}else{beginCreate()}}};Spacer(minLength:1)}}
     private var details:some View{ModernStudioPanel(metrics:metrics,id:"advanced-preset-details",padding:8){ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:6){HStack{Text("Preset Preview").font(.headline);Spacer();Image(systemName:"magnifyingglass").foregroundStyle(modern.highlight)};if let selected{if selected.kind == .brush{ModernPresetBrushSample(profile:profile,mode:previewMode,color:engine.brush.color).frame(maxHeight:metrics.height*0.34).modifier(ModernStudioPlate(radius:10));HStack(spacing:3){ForEach(["stroke","pressure","tip","speed"],id:\.self){mode in Button{previewMode=mode}label:{ModernPresetBrushSample(profile:profile,mode:mode,color:engine.brush.color).frame(height:max(35,metrics.x(60))).modifier(ModernStudioPlate(selected:previewMode==mode,radius:8))}.accessibilityIdentifier("advanced-preset-preview-"+mode)}}}else{presetPreview(selected).frame(maxHeight:metrics.height*0.35).modifier(ModernStudioPlate(radius:10))};ModernStudioRule();Text("Preset Details").font(.headline);detailRow("Type",pretty(selected.kind.rawValue));detailRow("Name",selected.name);if selected.kind == .brush{detailRow("Origin",pretty(profile.origin));detailRow("Tip",profile.settings.shape);detailRow("Size",String(format:"%.1f px",profile.settings.size))};detailRow("Storage","Local drawing");tagDetails(selected);shortcutControl(selected);Text("Brush packs contain brush definitions and collections. Tool Preset Packs carry tags and saved non-brush favourites. Import matching brush definitions first for their tags.").font(.caption2).foregroundStyle(modern.secondary)}else{Text("No saved preset selected").font(.caption).foregroundStyle(modern.secondary)};Spacer(minLength:1)}}}}
     private var tagFilterMenu:some View{
         let choices:[String?]=[nil]+availableTags.map{Optional($0)}
         return ModernStudioMenu(title:"Tags",values:choices,selection:activeTag,label:{$0 ?? "All tags"},metrics:metrics,id:"advanced-presets-tag-filter"){tag in activeTag=tag}
     }
     private func tagDetails(_ item:PresetCard)->some View{
+        let owner=paperOwner,record=paperRecord(item)
         let tags=engine.advancedToolPresetTags(item.id)
         return VStack(alignment:.leading,spacing:4){
             HStack{
                 Text("Tags").font(.caption.weight(.semibold))
                 Spacer(minLength:2)
-                ModernStudioIcon(icon:"plus",label:"Edit saved preset tags",id:"advanced-preset-tags-edit",metrics:metrics){beginTags(item.id)}
+                ModernStudioIcon(icon:"plus",label:"Edit saved preset tags",id:"advanced-preset-tags-edit",metrics:metrics){if paperEditing{paperTargetAction(item,record:record,owner:owner,needsDiscard:false){paperTagOwner=UUID();paperTagRecord=record;beginTags(item.id)}}else{beginTags(item.id)}}
             }
             if tags.isEmpty{
                 Text("No tags").font(.caption2).foregroundStyle(modern.secondary)
@@ -350,24 +491,25 @@ struct AdvancedPresetsWorkspace:View{
         }.accessibilityIdentifier("advanced-preset-tags")
     }
     private var tagEditorOverlay:some View{
-        ZStack{
-            Color.black.opacity(0.58).ignoresSafeArea().onTapGesture{cancelTags()}
+        let owner=paperTagOwner
+        return ZStack{
+            Color.black.opacity(0.58).ignoresSafeArea().onTapGesture{if acceptsTags(owner){cancelTags()}}
             VStack(alignment:.leading,spacing:8){
-                HStack{Text("Edit preset tags").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Cancel tags",id:"advanced-preset-tags-cancel",metrics:metrics){cancelTags()}}
+                HStack{Text("Edit preset tags").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Cancel tags",id:"advanced-preset-tags-cancel",metrics:metrics){if acceptsTags(owner){cancelTags()}}}
                 Text("Up to 12 unique labels. Tags are saved with the actual preset.").font(.caption).foregroundStyle(modern.secondary)
                 HStack(spacing:6){
-                    TextField("New tag",text:$tagInput).textFieldStyle(.roundedBorder).focused($tagInputFocused).submitLabel(.done).onSubmit{addDraftTag();tagInputFocused=false}.accessibilityIdentifier("advanced-preset-tag-input")
-                    ModernStudioIcon(icon:"plus",label:"Add tag",id:"advanced-preset-tag-add",metrics:metrics,disabled:tagInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || tagDraft.count>=12){addDraftTag();tagInputFocused=false}
+                    TextField("New tag",text:Binding(get:{tagInput},set:{if acceptsTags(owner){tagInput=$0}})).textFieldStyle(.roundedBorder).focused($tagInputFocused).submitLabel(.done).onSubmit{if acceptsTags(owner){addDraftTag();tagInputFocused=false}}.accessibilityIdentifier("advanced-preset-tag-input")
+                    ModernStudioIcon(icon:"plus",label:"Add tag",id:"advanced-preset-tag-add",metrics:metrics,disabled:tagInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || tagDraft.count>=12){if acceptsTags(owner){addDraftTag();tagInputFocused=false}}
                 }
                 ScrollView(.vertical,showsIndicators:true){
                     VStack(spacing:5){
                         ForEach(tagDraft,id:\.self){label in
-                            HStack{Text(label).font(.caption).lineLimit(2);Spacer();ModernStudioIcon(icon:"xmark",label:"Remove tag "+label,id:"advanced-preset-tag-remove-"+label,metrics:metrics){tagDraft.removeAll{$0==label}}}.padding(5).modifier(ModernStudioPlate(radius:8))
+                            HStack{Text(label).font(.caption).lineLimit(2);Spacer();ModernStudioIcon(icon:"xmark",label:"Remove tag "+label,id:"advanced-preset-tag-remove-"+label,metrics:metrics){if acceptsTags(owner){tagDraft.removeAll{$0==label}}}}.padding(5).modifier(ModernStudioPlate(radius:8))
                         }
                         if tagDraft.isEmpty{Text("No tags. Add a label to organise this preset.").font(.caption2).foregroundStyle(modern.secondary)}
                     }
                 }.frame(maxHeight:max(60,metrics.height*0.34))
-                ModernStudioButton(title:"Save Tags",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-tags-save"){saveTags()}
+                ModernStudioButton(title:"Save Tags",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-tags-save"){if acceptsTags(owner){saveTags()}}
             }.padding(14).frame(width:min(440,metrics.width*0.62)).modifier(ModernStudioPlate(radius:15)).accessibilityAddTraits(.isModal)
         }
     }
@@ -377,17 +519,27 @@ struct AdvancedPresetsWorkspace:View{
         guard !value.isEmpty,value.utf8.count<=48,tagDraft.count<12,!tagDraft.contains(where:{$0.compare(value,options:.caseInsensitive) == .orderedSame})else{toast("Use a new label of up to 48 UTF-8 bytes, with at most 12 tags.");return}
         tagDraft.append(value);tagInput=""
     }
-    private func cancelTags(){tagEditingId=nil;tagDraft=[];tagInput="";tagInputFocused=false}
+    private func acceptsTags(_ owner:UUID?)->Bool{
+        if !paperEditing{return true}
+        return paperViewActive && owner != nil && paperTagOwner==owner
+    }
+    private func cancelTags(){paperTagOwner=nil;paperTagRecord=nil;tagEditingId=nil;tagDraft=[];tagInput="";tagInputFocused=false}
     private func saveTags(){
         guard let id=tagEditingId else{return}
+        if paperEditing{
+            guard let item=selected,item.id==id,let original=paperTagRecord,paperRecord(item)==original else{toast("The saved preset changed. No tags were saved.");return}
+        }
         if !tagInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{addDraftTag();guard tagInput.isEmpty else{return}}
         tagInputFocused=false
         if engine.setAdvancedToolPresetTags(id,tags:tagDraft){cancelTags();if let activeTag,!availableTags.contains(where:{$0.compare(activeTag,options:.caseInsensitive) == .orderedSame}){self.activeTag=nil};toast("Preset tags saved")}else{toast(engine.lastError ?? "Tags could not be saved")}
     }
     private func shortcutControl(_ item:PresetCard)->some View{
+        let owner=paperOwner,record=paperRecord(item)
         let current=state.shortcuts?.first(where:{$0.value==item.id})?.key ?? "none"
         return ModernStudioMenu(title:"Canvas shortcut",values:["none"]+Array("abcdefghijklmnopqrstuvwxyz0123456789").map(String.init),selection:current,label:{key in key=="none" ? "None":key.uppercased()},metrics:metrics,id:"advanced-preset-shortcut"){
-            key in if !engine.setAdvancedToolPresetShortcut(item.id,key:key=="none" ? nil:key){toast(engine.lastError ?? "Shortcut could not be saved")}
+            key in
+            let action={if !engine.setAdvancedToolPresetShortcut(item.id,key:key=="none" ? nil:key){toast(engine.lastError ?? "Shortcut could not be saved")}}
+            if paperEditing{paperTargetAction(item,record:record,owner:owner,needsDiscard:false,action)}else{action()}
         }
     }
     private var importFormatOverlay:some View{
@@ -412,42 +564,84 @@ struct AdvancedPresetsWorkspace:View{
     }
     private func toggleFavorite(_ id:String){if !engine.toggleAdvancedToolPresetFavorite(id){toast(engine.lastError ?? "Favourite could not be updated")}}
     private func detailRow(_ name:String,_ value:String)->some View{HStack{Text(name).foregroundStyle(modern.secondary);Spacer(minLength:4);Text(value).lineLimit(1).minimumScaleFactor(0.64)}.font(.caption).padding(.vertical,3)}
-    private var footer:some View{HStack(spacing:5){ModernStudioButton(title:"Create New Preset",icon:"plus",metrics:metrics,selected:true,id:"advanced-presets-create"){beginCreate()};ModernStudioButton(title:"Duplicate",icon:"doc.on.doc",metrics:metrics,id:"advanced-presets-duplicate",disabled:selected==nil){nameInput=(selected?.name ?? "Preset")+" copy";duplicating=true};ModernStudioButton(title:"Import…",icon:"square.and.arrow.down",metrics:metrics,id:"advanced-presets-import"){importFormatOpen=true};ModernStudioButton(title:"Export…",icon:"square.and.arrow.up",metrics:metrics,id:"advanced-presets-export"){exportPack()};ModernStudioButton(title:"Share pack",icon:"square.and.arrow.up",metrics:metrics,id:"advanced-presets-share"){exportPack(asShare:true)};Spacer(minLength:4);ModernStudioButton(title:"Save Local Library",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-presets-save-local",action:onSave)}.padding(6).modifier(ModernStudioPlate(radius:13))}
-    private var creationOverlay:some View{ZStack{Color.black.opacity(0.52).ignoresSafeArea().onTapGesture{cancelCreation()};VStack(alignment:.leading,spacing:7){HStack{Text(creatingCollection ? "New Brush Collection":duplicating ? "Duplicate Preset":"Create Preset").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-preset-create-close",metrics:metrics){cancelCreation()}};TextField("Name",text:$nameInput).textFieldStyle(.roundedBorder).focused($nameFocused).submitLabel(.done).accessibilityIdentifier("advanced-preset-name");ScrollView{VStack(alignment:.leading,spacing:6){if creatingCollection{ForEach(brushState.allProfiles){item in Toggle(item.name,isOn:Binding(get:{selectedBrushes.contains(item.id)},set:{value in if value{selectedBrushes.insert(item.id)}else{selectedBrushes.remove(item.id)}})).tint(modern.accent).accessibilityIdentifier("advanced-preset-collection-brush-"+item.id)}}else if tab == .sets{ForEach(DrawingCatalog.tools,id:\.id){tool in Toggle(tool.name,isOn:Binding(get:{selectedTools.contains(tool.id)},set:{value in if value{selectedTools.insert(tool.id)}else{selectedTools.remove(tool.id)}})).tint(modern.accent).accessibilityIdentifier("advanced-preset-set-tool-"+tool.id)}}else if tab == .layouts{ModernStudioMenu(title:"Workspace",values:AdvancedDrawingWorkspace.availablePages.filter{$0 != .presets}.map(\.rawValue),selection:layoutRoute,label:pretty,metrics:metrics,id:"advanced-preset-layout-route"){layoutRoute=$0};ModernStudioToggle(title:"Left panel",value:$showLeft,id:"advanced-preset-layout-left");ModernStudioToggle(title:"Right panel",value:$showRight,id:"advanced-preset-layout-right");ModernStudioToggle(title:"Bottom bar",value:$showBottom,id:"advanced-preset-layout-bottom");ModernStudioToggle(title:"Guide overlay",value:$showGuides,id:"advanced-preset-layout-guides")}else if tab == .vector{Text("Save the actual selected editable vector path and its style.").font(.caption)}else if tab == .effects{Text("Save the actual active layer image effect stack.").font(.caption)}else{Text("Save the current actual advanced brush settings.").font(.caption);if paper && !paperFullTools && paperPendingSave==nil{Toggle("Include current ink colour",isOn:$paperIncludeColour).frame(minHeight:44).accessibilityIdentifier("paper-preset-create-colour")}}}};ModernStudioButton(title:"Create",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-create-confirm"){savePreset()}}.padding(15).frame(width:min(450,metrics.width*0.6),height:min(430,metrics.height*0.81)).modifier(ModernStudioPlate(radius:18)).accessibilityAddTraits(.isModal)}}
-    private var removeOverlay:some View{ZStack{Color.black.opacity(0.52).ignoresSafeArea().onTapGesture{removing=false};VStack(spacing:8){Text("Delete saved preset?").font(.headline);Text("Existing artwork is not changed.").font(.caption);ModernStudioButton(title:"Delete",icon:"trash",metrics:metrics,selected:true,id:"advanced-preset-delete-confirm"){removing=false;deleteSelected()};ModernStudioButton(title:"Cancel",metrics:metrics,id:"advanced-preset-delete-cancel"){removing=false}}.padding(15).frame(width:min(390,metrics.width*0.54)).modifier(ModernStudioPlate(radius:18))}}
+    private var footer:some View{let owner=paperOwner,item=selected,record=selected.flatMap(paperRecord);return HStack(spacing:5){ModernStudioButton(title:"Create New Preset",icon:"plus",metrics:metrics,selected:true,id:"advanced-presets-create"){if paperEditing{paperRequest(owner:owner){beginCreateNow()}}else{beginCreate()}};ModernStudioButton(title:"Duplicate",icon:"doc.on.doc",metrics:metrics,id:"advanced-presets-duplicate",disabled:selected==nil){if paperEditing,let item{paperUseTarget(item,record:record,owner:owner,saveAsNew:true)}else if !paperEditing{nameInput=(selected?.name ?? "Preset")+" copy";duplicating=true}};ModernStudioButton(title:"Import…",icon:"square.and.arrow.down",metrics:metrics,id:"advanced-presets-import"){if paperEditing{paperRequest(owner:owner){importFormatOpen=true}}else{importFormatOpen=true}};ModernStudioButton(title:"Export…",icon:"square.and.arrow.up",metrics:metrics,id:"advanced-presets-export"){if paperEditing{paperRequest(owner:owner){exportPack()}}else{exportPack()}};ModernStudioButton(title:"Share pack",icon:"square.and.arrow.up",metrics:metrics,id:"advanced-presets-share"){if paperEditing{paperRequest(owner:owner){exportPack(asShare:true)}}else{exportPack(asShare:true)}};Spacer(minLength:4);ModernStudioButton(title:"Save Local Library",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-presets-save-local",action:onSave)}.padding(6).modifier(ModernStudioPlate(radius:13))}
+    private var creationOverlay:some View{let owner=paperCreationOwner;return ZStack{Color.black.opacity(0.52).ignoresSafeArea().onTapGesture{cancelCreation(owner:owner)};VStack(alignment:.leading,spacing:7){HStack{Text(creatingCollection ? "New Brush Collection":duplicating ? "Duplicate Preset":"Create Preset").font(.headline);Spacer();ModernStudioIcon(icon:"xmark",label:"Close",id:"advanced-preset-create-close",metrics:metrics){cancelCreation(owner:owner)}};TextField("Name",text:creationBinding(owner:owner,$nameInput)).textFieldStyle(.roundedBorder).focused($nameFocused).submitLabel(.done).accessibilityIdentifier("advanced-preset-name");ScrollView{VStack(alignment:.leading,spacing:6){if creatingCollection{ForEach(brushState.allProfiles){item in Toggle(item.name,isOn:Binding(get:{selectedBrushes.contains(item.id)},set:{value in guard acceptsCreation(owner) else{return};if value{selectedBrushes.insert(item.id)}else{selectedBrushes.remove(item.id)}})).tint(modern.accent).accessibilityIdentifier("advanced-preset-collection-brush-"+item.id)}}else if tab == .sets{ForEach(DrawingCatalog.tools,id:\.id){tool in Toggle(tool.name,isOn:Binding(get:{selectedTools.contains(tool.id)},set:{value in guard acceptsCreation(owner) else{return};if value{selectedTools.insert(tool.id)}else{selectedTools.remove(tool.id)}})).tint(modern.accent).accessibilityIdentifier("advanced-preset-set-tool-"+tool.id)}}else if tab == .layouts{ModernStudioMenu(title:"Workspace",values:AdvancedDrawingWorkspace.availablePages.filter{$0 != .presets}.map(\.rawValue),selection:layoutRoute,label:pretty,metrics:metrics,id:"advanced-preset-layout-route"){if acceptsCreation(owner){layoutRoute=$0}};ModernStudioToggle(title:"Left panel",value:creationBinding(owner:owner,$showLeft),id:"advanced-preset-layout-left");ModernStudioToggle(title:"Right panel",value:creationBinding(owner:owner,$showRight),id:"advanced-preset-layout-right");ModernStudioToggle(title:"Bottom bar",value:creationBinding(owner:owner,$showBottom),id:"advanced-preset-layout-bottom");ModernStudioToggle(title:"Guide overlay",value:creationBinding(owner:owner,$showGuides),id:"advanced-preset-layout-guides")}else if tab == .vector{Text("Save the actual selected editable vector path and its style.").font(.caption)}else if tab == .effects{Text("Save the actual active layer image effect stack.").font(.caption)}else{Text("Save the current actual advanced brush settings.").font(.caption);if paper && !paperFullTools && paperPendingSave==nil{Toggle("Include current ink colour",isOn:creationBinding(owner:owner,$paperCreationColour)).frame(minHeight:44).accessibilityIdentifier("paper-preset-create-colour")}}}};ModernStudioButton(title:"Create",icon:"checkmark",metrics:metrics,selected:true,id:"advanced-preset-create-confirm"){savePreset(owner:owner)}}.padding(15).frame(width:min(450,metrics.width*0.6),height:min(430,metrics.height*0.81)).modifier(ModernStudioPlate(radius:18)).accessibilityAddTraits(.isModal)}}
+    private var removeOverlay:some View{
+        let paperRequest=paperDeleteRequest
+        return ZStack{
+            Color.black.opacity(0.52).ignoresSafeArea().onTapGesture{cancelDelete(paperRequest)}
+            VStack(spacing:8){
+                Text("Delete saved preset?").font(.headline)
+                Text("Existing artwork is not changed.").font(.caption)
+                ModernStudioButton(title:"Delete",icon:"trash",metrics:metrics,selected:true,id:"advanced-preset-delete-confirm"){confirmDelete(paperRequest)}
+                ModernStudioButton(title:"Cancel",metrics:metrics,id:"advanced-preset-delete-cancel"){cancelDelete(paperRequest)}
+            }.padding(15).frame(width:min(390,metrics.width*0.54)).modifier(ModernStudioPlate(radius:18))
+        }
+    }
+    private func cancelDelete(_ request:PaperPresetDeleteRequest?){
+        if paperEditing{guard paperViewActive,let request,paperDeleteRequest==request,paperOwner==request.owner else{return}}
+        removing=false;paperDeleteRequest=nil
+    }
+    private func confirmDelete(_ request:PaperPresetDeleteRequest?){
+        if paperEditing{
+            guard paperViewActive,let request,paperDeleteRequest==request,paperOwner==request.owner else{return}
+            removing=false;paperDeleteRequest=nil
+            guard paperRecord(request.item)==request.record else{toast("The saved preset changed. No preset was deleted.");return}
+            let success=request.item.kind == .brush ? engine.deleteAdvancedBrush(request.item.id):engine.deleteAdvancedToolPreset(request.item.id)
+            if success{paperSelectNow(nil);paperEnsureSelection(reset:true);toast("Preset removed")}else{toast(engine.lastError ?? "Preset could not be removed")}
+        }else{removing=false;deleteSelected()}
+    }
     private func slider(_ label:String,_ path:WritableKeyPath<AdvancedBrushSettings,Double>,range:ClosedRange<Double> = 0...1,step:Double=0.01,id:String,suffix:String="%")->some View{ModernStudioValue(title:label,value:brushBinding(path),range:range,step:step,metrics:metrics,id:"advanced-preset-slider-"+id,scale:suffix=="%" ? 100:1,suffix:suffix)}
-    private func brushBinding<T>(_ path:WritableKeyPath<AdvancedBrushSettings,T>)->Binding<T>{Binding(get:{profile.settings[keyPath:path]},set:{value in updateBrush{$0[keyPath:path]=value}})}
-    private func updateBrush(_ edit:(inout AdvancedBrushSettings)->Void){var settings=profile.settings;edit(&settings);if !engine.updateAdvancedBrushSettings(settings){toast(engine.lastError ?? "Brush setting could not be applied")}}
-    private func ensureSelection(){if let previous=selected,filtered.contains(previous){return};if let brush=filtered.first(where:{$0.id==brushState.selectedId}){select(brush)}else if let first=filtered.first{select(first)}else{selected=nil}}
-    private func select(_ item:PresetCard){selected=item;if item.kind == .brush{if !engine.selectAdvancedBrush(item.id){toast(engine.lastError ?? "Brush unavailable")}}}
-    private func beginCreate(){paperPendingSave=nil;nameInput="";selectedTools=[];creating=true;duplicating=false;if !AdvancedDrawingWorkspace.availablePages.contains(where:{$0.rawValue==layoutRoute}){layoutRoute=AdvancedDrawingWorkspace.availablePages.first?.rawValue ?? "brush-library"}}
-    private func cancelCreation(){paperPendingSave=nil;creating=false;duplicating=false;creatingCollection=false;nameFocused=false}
-    private func savePreset(){let name=nameInput.trimmingCharacters(in:.whitespacesAndNewlines);guard !name.isEmpty else{toast("Enter a preset name");return};let result:Bool
+    private func brushBinding<T>(_ path:WritableKeyPath<AdvancedBrushSettings,T>)->Binding<T>{
+        let owner=paperOwner,initial=profile.settings[keyPath:path]
+        return Binding(get:{if paperEditing,paperOwner != owner{return initial};return profile.settings[keyPath:path]},set:{value in updateBrush(owner:owner){$0[keyPath:path]=value}})
+    }
+    private func updateBrush(owner:UUID,_ edit:(inout AdvancedBrushSettings)->Void){
+        if paperEditing{paperEdit(owner:owner){edit(&$0.settings)};return}
+        var settings=profile.settings;edit(&settings);if !engine.updateAdvancedBrushSettings(settings){toast(engine.lastError ?? "Brush setting could not be applied")}
+    }
+    private func ensureSelection(){if paperEditing{paperEnsureSelection();return};if let previous=selected,filtered.contains(previous){return};if let brush=filtered.first(where:{$0.id==brushState.selectedId}){select(brush)}else if let first=filtered.first{select(first)}else{selected=nil}}
+    private func select(_ item:PresetCard){if paperEditing{paperChoose(item,record:paperRecord(item),owner:paperOwner);return};selected=item;if item.kind == .brush{if !engine.selectAdvancedBrush(item.id){toast(engine.lastError ?? "Brush unavailable")}}}
+    private func beginCreate(){if paperEditing{paperRequest(owner:paperOwner){beginCreateNow()}}else{beginCreateNow()}}
+    private func paperCaptureCreation(record:PaperPresetRecord?){
+        paperCreationOwner=UUID();paperCreationTarget=record;paperCreationBase=engine.document;paperCreationSelection=engine.selection
+    }
+    private func beginCreateNow(){if paperEditing{paperCaptureCreation(record:nil);paperCreationColour=paperIncludeColour};paperPendingSave=nil;nameInput="";selectedTools=[];creating=true;duplicating=false;if !AdvancedDrawingWorkspace.availablePages.contains(where:{$0.rawValue==layoutRoute}){layoutRoute=AdvancedDrawingWorkspace.availablePages.first?.rawValue ?? "brush-library"}}
+    private func acceptsCreation(_ owner:UUID?)->Bool{
+        if !paperEditing{return true}
+        return paperViewActive && owner != nil && paperCreationOwner==owner
+    }
+    private func creationBinding<T>(owner:UUID?,_ value:Binding<T>)->Binding<T>{
+        Binding(get:{value.wrappedValue},set:{next in if acceptsCreation(owner){value.wrappedValue=next}})
+    }
+    private func cancelCreation(owner:UUID?){if paperEditing{guard paperViewActive,owner != nil,paperCreationOwner==owner else{return}};cancelCreation()}
+    private func cancelCreation(){paperCreationOwner=nil;paperCreationTarget=nil;paperCreationBase=nil;paperCreationSelection=nil;paperPendingSave=nil;creating=false;duplicating=false;creatingCollection=false;nameFocused=false}
+    private func savePreset(owner:UUID?){if paperEditing{
+        guard paperViewActive,owner != nil,paperCreationOwner==owner else{return}
+        guard paperCreationBase==engine.document,paperCreationSelection==engine.selection else{toast("The drawing changed. Close and open the preset action again.");return}
+    };let name=nameInput.trimmingCharacters(in:.whitespacesAndNewlines);guard !name.isEmpty else{toast("Enter a preset name");return};let result:Bool
         if let pending=paperPendingSave{
-            guard brushState.allProfiles.first(where:{$0.id==pending.original.id})==pending.original else{toast("The preset changed. Select it again.");return}
+            guard paperEditing,paperSession==pending,pending.matchesSaved(brushState.allProfiles),pending.matchesSource(brushState.allProfiles) else{toast("The preset changed. Select it again.");return}
             var candidate=engine
-            guard candidate.applyPaperBrushPreset(id:pending.original.id,sourceBrushID:pending.sourceID,settings:pending.settings,includeColor:pending.includeColour),
-                candidate.saveAdvancedBrush(name,asNew:true,includeColor:pending.includeColour)else{toast(candidate.lastError ?? "Preset could not be saved");return}
+            guard pending.apply(owner:pending.incarnation,to:&candidate),
+                candidate.saveAdvancedBrush(name,asNew:true,includeColor:pending.values.includeColour)else{toast(candidate.lastError ?? "Preset could not be saved");return}
             engine=candidate;result=true
         }else if creatingCollection{result=engine.createAdvancedBrushCollection(name,brushIds:brushState.allProfiles.filter{selectedBrushes.contains($0.id)}.map(\.id))}
         else if duplicating,let item=selected{
+            if paperEditing{guard let target=paperCreationTarget,paperRecord(item)==target else{toast("The preset changed. Select it again.");return}}
             if item.kind == .brush{
-                if paper && !paperFullTools{
-                    guard let original=paperOriginal,brushState.allProfiles.first(where:{$0.id==original.id})==original else{toast("Select the saved brush again");return}
-                    var candidate=engine
-                    guard candidate.applyPaperBrushPreset(id:original.id,sourceBrushID:nil,settings:paperDraft,includeColor:paperIncludeColour),
-                        candidate.saveAdvancedBrush(name,asNew:true,includeColor:paperIncludeColour)else{toast(candidate.lastError ?? "Preset could not be duplicated");return}
-                    engine=candidate;result=true
-                }else{result=engine.saveAdvancedBrush(name,asNew:true)}
+                if paperEditing{toast("Select the saved brush and use Save as a new preset.");return}
+                else{result=engine.saveAdvancedBrush(name,asNew:true)}
             }else{result=engine.duplicateAdvancedToolPreset(item.id,name:name)}
-        }else if tab == .brush || tab == .mine{if paper && !paperFullTools{result=engine.saveAdvancedBrush(name,asNew:true,includeColor:paperIncludeColour)}else{result=engine.saveAdvancedBrush(name,asNew:true)}}
+        }else if tab == .brush || tab == .mine{if paperEditing{result=engine.saveAdvancedBrush(name,asNew:true,includeColor:paperCreationColour)}else{result=engine.saveAdvancedBrush(name,asNew:true)}}
         else if tab == .vector{guard engine.selection.count==1,let id=engine.selection.first else{toast("Select one editable vector path first");return};result=engine.saveAdvancedVectorPreset(name,objectId:id)}
         else if tab == .effects{result=engine.saveAdvancedEffectPreset(name)}
         else if tab == .sets{result=engine.saveAdvancedToolSet(name,toolIds:DrawingCatalog.tools.filter{selectedTools.contains($0.id)}.map(\.id))}
         else{result=engine.saveAdvancedLayoutPreset(name,layout:AdvancedWorkspaceLayout(routeId:layoutRoute,showLeftPanel:showLeft,showRightPanel:showRight,showBottomBar:showBottom,showGuides:showGuides))}
-        if result{cancelCreation();selected=nil;if paper && !paperFullTools{paperEnsureSelection(reset:true)}else{ensureSelection()};toast("Actual local preset saved") }else{toast(engine.lastError ?? "Preset could not be saved")}
+        if result{cancelCreation();selected=nil;if paperEditing{paperSession=nil;paperSelectedRecord=nil;paperEmptyOwner=UUID();paperEnsureSelection(reset:true)}else{ensureSelection()};toast("Actual local preset saved") }else{toast(engine.lastError ?? "Preset could not be saved")}
     }
-    private func applySelected(){guard let selected else{return};let success:Bool
+    private func applySelected(){if paperEditing{paperApply(owner:paperOwner)}else{applySelectedNow()}}
+    private func applySelectedNow(){guard let selected else{return};let success:Bool
         switch selected.kind{case .brush:success=engine.selectAdvancedBrush(selected.id);case .vector:success=engine.applyAdvancedVectorPreset(selected.id);case .effect:success=engine.applyAdvancedEffectPreset(selected.id);case .toolSet:success=engine.applyAdvancedToolSet(selected.id);case .layout:success=engine.applyAdvancedLayoutPreset(selected.id)}
         if success{if selected.kind == .layout,let item=state.layoutPresets.first(where:{$0.id==selected.id}),let page=AdvancedDrawingPage(rawValue:item.layout.routeId){onPageChange(page)};toast("Preset applied") }else{toast(engine.lastError ?? "Preset could not be applied")}
     }
