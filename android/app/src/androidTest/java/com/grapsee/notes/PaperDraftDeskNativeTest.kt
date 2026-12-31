@@ -63,9 +63,12 @@ class PaperDraftDeskNativeTest {
         assertTrue("Actual full48 $tag ${b.width/d}x${b.height/d}",b.width/d>=47.98f&&b.height/d>=47.98f)
     }
     private fun tap(tag:String){target(tag);stage("touch $tag");node(tag).performTouchInput{click()}}
-    private fun callback(tag:String):()->Boolean{
-        target(tag);return requireNotNull(node(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    private data class ActualRenderedAction(val nodeId:Int,val invoke:()->Boolean)
+    private fun renderedAction(tag:String):ActualRenderedAction{
+        target(tag);val actual=node(tag).fetchSemanticsNode();assertTrue(actual.id>0)
+        return ActualRenderedAction(actual.id,requireNotNull(actual.config[SemanticsActions.OnClick].action))
     }
+    private fun callback(tag:String):()->Boolean=renderedAction(tag).invoke
     private fun <T> model(s:ActivityScenario<NotesActivity>,read:(NotesModel)->T):T{
         var value:Any?=null
         s.onActivity{value=read(ViewModelProvider(it)[NotesModel::class.java])}
@@ -145,7 +148,7 @@ class PaperDraftDeskNativeTest {
     /** Preserve the actual foreground and model/semantics state before
      * ActivityScenario closes on failure. Diagnostics never replace the
      * original strict assertion or permit a second action. */
-    private fun captureInitialDeskFailure(s:ActivityScenario<NotesActivity>,failure:Throwable){
+    private fun captureDeskFailure(s:ActivityScenario<NotesActivity>,label:String,failure:Throwable){
         runCatching{
             val state=model(s){m->
                 val owner=m.homeDeleteRouteOwner
@@ -155,18 +158,52 @@ class PaperDraftDeskNativeTest {
                     .put("canStartNew",(read as? DraftDeskRead.Ready)?.observation?.canStartNew?:false)
                     .put("actionsEnabled",m.paperDraftDeskActionsEnabled(owner))
                     .put("busy",m.busy).put("editorOpen",m.draft!=null)
-                    .put("showRecoveryPrompt",m.showRecoveryPrompt)
+                    .put("actualEditorDraftId",m.draft?.draftId?:JSONObject.NULL)
+                    .put("actualReadIdentity",System.identityHashCode(read))
+                    .put("actualReadDraftId",(read as? DraftDeskRead.Ready)?.snapshot?.explicit?.available()?.draftId?:JSONObject.NULL)
+                    .put("actualConfigOpen",m.paperDraftDeskConfigFor(owner)!=null)
+                    .put("actualPreview",m.paperDraftDeskShowPreview).put("showRecoveryPrompt",m.showRecoveryPrompt)
             }
             val nodes=JSONObject()
             for(tag in listOf("paper-draft-desk","paper-draft-desk-tile","paper-draft-desk-new",
-                "paper-draft-desk-resume","paper-draft-desk-retry","paper-draft-desk-refresh")){
+                "paper-draft-desk-resume","paper-draft-desk-retry","paper-draft-desk-refresh","paper-draft-desk-config","paper-draft-desk-privacy-toggle","editor-title")){
                 val matches=screen.onAllNodesWithTag(tag,useUnmergedTree=true).fetchSemanticsNodes()
-                nodes.put(tag,JSONObject().put("count",matches.size).put("displayed",shown(tag)))
+                nodes.put(tag,JSONObject().put("count",matches.size).put("displayed",shown(tag))
+                    .put("actualNodeId",matches.singleOrNull()?.id?:JSONObject.NULL))
             }
             state.put("actualNodes",nodes)
-            File(dir,"diagnostic-draft-desk-initial-failure-state.json").writeText(state.toString())
+            File(dir,"diagnostic-draft-desk-$label-failure-state.json").writeText(state.toString())
         }.exceptionOrNull()?.let(failure::addSuppressed)
-        runCatching{capture(s,"initial-failure-live")}.exceptionOrNull()?.let(failure::addSuppressed)
+        // Failure-only capture may show an IME or actual wrong route; do
+        // not replace it with a successful canonical/no-keyboard capture.
+        runCatching{
+            val root=inst.uiAutomation.rootInActiveWindow
+            val hierarchy=StringBuilder("actual failure foreground package=${root?.packageName}\n")
+            fun append(n:AccessibilityNodeInfo,depth:Int){if(depth>60)return;val b=Rect();n.getBoundsInScreen(b)
+                hierarchy.append("  ".repeat(depth)).append(n.className).append(" ").append(n.viewIdResourceName).append(" bounds=").append(b.toShortString())
+                    .append(" text=").append(n.text).append(" contentDescription=").append(n.contentDescription).append(" enabled=").append(n.isEnabled).append('\n')
+                for(i in 0 until n.childCount)n.getChild(i)?.let{append(it,depth+1)}}
+            root?.let{append(it,0)};File(dir,"diagnostic-draft-desk-$label-failure-live-hierarchy.txt").writeText(hierarchy.toString())
+            val raw=requireNotNull(inst.uiAutomation.takeScreenshot());try{assertEquals(891,raw.width);assertEquals(1980,raw.height)
+                File(dir,"diagnostic-draft-desk-$label-failure-live.png").outputStream().use{assertTrue(raw.compress(Bitmap.CompressFormat.PNG,100,it))}}
+            finally{raw.recycle()}
+        }.exceptionOrNull()?.let(failure::addSuppressed)
+    }
+    private fun <T> actualDeskStep(s:ActivityScenario<NotesActivity>,label:String,action:()->T):T=
+        try{action()}catch(failure:Throwable){captureDeskFailure(s,label,failure);throw failure}
+    private fun recordRenderedDeskState(s:ActivityScenario<NotesActivity>,label:String,read:DraftDeskRead.Ready,d:Draft,raw:ByteArray){
+        assertSame(read,ready(s));val actual=explicit.readBytes();assertArrayEquals(raw,actual)
+        val info=model(s){m->val owner=m.homeDeleteRouteOwner;val current=m.paperDraftDeskReadFor(owner)
+            JSONObject().put("actualRoute",m.expandedDestination.toString()).put("actualSameReadReference",current===read)
+                .put("actualReadIdentity",System.identityHashCode(current)).put("actualEditorOpen",m.draft!=null)
+                .put("actualDraftId",(current as? DraftDeskRead.Ready)?.snapshot?.explicit?.available()?.draftId?:JSONObject.NULL)
+                .put("actualCanResume",(current as? DraftDeskRead.Ready)?.observation?.canResumeExplicit(DraftDeskSource.Explicit)?:false)
+                .put("actualPreview",m.paperDraftDeskShowPreview)
+        }
+        assertEquals(d.draftId,info.getString("actualDraftId"));assertFalse(info.getBoolean("actualEditorOpen"));assertTrue(info.getBoolean("actualSameReadReference"));assertTrue(info.getBoolean("actualCanResume"))
+        info.put("actualCheckpointSHA256",digest(actual))
+        File(dir,"diagnostic-draft-desk-rendered-$label.json").writeText(info.toString())
+        File(dir,"diagnostic-draft-desk-rendered-$label-checkpoint.json").writeBytes(actual)
     }
     private fun verifyHidden(){
         exactText("paper-draft-desk-preview-hidden","Body preview is hidden.")
@@ -204,7 +241,7 @@ class PaperDraftDeskNativeTest {
             openDeskFromHome(s);assertTrue(ready(s).observation.canStartNew)
             assertFalse(model(s){it.paperDraftDeskShowPreview})
             try{target("paper-draft-desk-new")}catch(failure:Throwable){
-                captureInitialDeskFailure(s,failure)
+                captureDeskFailure(s,"initial",failure)
                 throw failure
             }
             absent("paper-draft-desk-resume");absent("paper-draft-desk-title")
@@ -228,21 +265,57 @@ class PaperDraftDeskNativeTest {
             screen.runOnIdle{staleEmpty()};screen.waitForIdle();savedCard(s,d)
             exactSaved(d,bytes,before,beforeBytes);assertNull(model(s){it.draft})
             stage("old actual empty tile cannot create over saved exact draft")
-            val priorRead=ready(s);val staleResume=callback("paper-draft-desk-resume")
+            val priorRead=ready(s)
+            val staleResume=actualDeskStep(s,"before-refresh-resume-target"){renderedAction("paper-draft-desk-resume")}
+            val staleTile=actualDeskStep(s,"before-refresh-tile-target"){renderedAction("paper-draft-desk-tile")}
+            actualDeskStep(s,"before-refresh"){recordRenderedDeskState(s,"before-refresh",priorRead,d,bytes)}
             tap("paper-draft-desk-refresh")
-            screen.waitUntil(30000){val currentRead=model(s){m->m.paperDraftDeskReadFor(m.homeDeleteRouteOwner)}
-                currentRead is DraftDeskRead.Ready&&currentRead!==priorRead}
-            savedCard(s,d);screen.runOnIdle{staleResume()};screen.waitForIdle();savedCard(s,d)
-            exactSaved(d,bytes,before,beforeBytes);assertNull(model(s){it.draft})
+            val freshRead=actualDeskStep(s,"refreshed-before-old-actions"){
+                screen.waitUntil(30000){val currentRead=model(s){m->m.paperDraftDeskReadFor(m.homeDeleteRouteOwner)}
+                    currentRead is DraftDeskRead.Ready&&currentRead!==priorRead}
+                savedCard(s,d);exactSaved(d,bytes,before,beforeBytes);val fresh=ready(s);assertNotSame(priorRead,fresh)
+                val freshResume=renderedAction("paper-draft-desk-resume");val freshTile=renderedAction("paper-draft-desk-tile")
+                assertNotEquals("actual refreshed Resume native action node",staleResume.nodeId,freshResume.nodeId)
+                assertNotEquals("actual refreshed tile native action node",staleTile.nodeId,freshTile.nodeId)
+                assertEquals(4,setOf(staleResume.nodeId,staleTile.nodeId,freshResume.nodeId,freshTile.nodeId).size)
+                File(dir,"diagnostic-draft-desk-rendered-actions.json").writeText(JSONObject()
+                    .put("actualOldResumeNodeId",staleResume.nodeId).put("actualOldTileNodeId",staleTile.nodeId)
+                    .put("actualNewResumeNodeId",freshResume.nodeId).put("actualNewTileNodeId",freshTile.nodeId)
+                    .put("actualReadChanged",priorRead!==fresh).toString())
+                recordRenderedDeskState(s,"fresh-before-old-actions",fresh,d,bytes);fresh
+            }
+            actualDeskStep(s,"after-old-resume-action"){
+                screen.runOnIdle{staleResume.invoke()};screen.waitForIdle();savedCard(s,d)
+                exactSaved(d,bytes,before,beforeBytes);assertNull(model(s){it.draft})
+                recordRenderedDeskState(s,"after-old-resume",freshRead,d,bytes)
+            }
+            actualDeskStep(s,"after-old-tile-action"){
+                screen.runOnIdle{staleTile.invoke()};screen.waitForIdle();savedCard(s,d)
+                exactSaved(d,bytes,before,beforeBytes);assertNull(model(s){it.draft})
+                recordRenderedDeskState(s,"after-old-tile",freshRead,d,bytes)
+            }
             stage("old actual Resume after fresh actual read rejected with raw draft unchanged")
             tap("paper-draft-desk-config")
             target("paper-draft-desk-privacy-toggle");node("paper-draft-desk-privacy-toggle").assertIsOff()
-            val stalePrivacy=callback("paper-draft-desk-privacy-toggle")
+            val oldConfig=requireNotNull(model(s){m->m.paperDraftDeskConfigFor(m.homeDeleteRouteOwner)})
+            val stalePrivacy=renderedAction("paper-draft-desk-privacy-toggle")
             tap("paper-draft-desk-config-done");absent("paper-draft-desk-privacy-toggle")
             tap("paper-draft-desk-config");target("paper-draft-desk-privacy-toggle")
-            screen.runOnIdle{stalePrivacy()};screen.waitForIdle()
-            node("paper-draft-desk-privacy-toggle").assertIsOff()
-            assertFalse(model(s){it.paperDraftDeskShowPreview})
+            actualDeskStep(s,"after-old-privacy-action"){
+                val freshConfig=requireNotNull(model(s){m->m.paperDraftDeskConfigFor(m.homeDeleteRouteOwner)})
+                val freshPrivacy=renderedAction("paper-draft-desk-privacy-toggle")
+                assertNotSame(oldConfig,freshConfig);assertNotEquals(stalePrivacy.nodeId,freshPrivacy.nodeId)
+                screen.runOnIdle{stalePrivacy.invoke()};screen.waitForIdle();node("paper-draft-desk-privacy-toggle").assertIsOff()
+                assertSame(freshConfig,model(s){m->m.paperDraftDeskConfigFor(m.homeDeleteRouteOwner)})
+                assertFalse(model(s){it.paperDraftDeskShowPreview});assertFalse(prefs.contains("show-body-preview"))
+                exactSaved(d,bytes,before,beforeBytes)
+                File(dir,"diagnostic-draft-desk-rendered-config.json").writeText(JSONObject()
+                    .put("actualOldPrivacyNodeId",stalePrivacy.nodeId).put("actualNewPrivacyNodeId",freshPrivacy.nodeId)
+                    .put("actualConfigChanged",oldConfig!==freshConfig).put("actualFreshConfigRetained",model(s){m->m.paperDraftDeskConfigFor(m.homeDeleteRouteOwner)===freshConfig})
+                    .put("actualPreview",model(s){it.paperDraftDeskShowPreview}).put("actualPreferencePresent",prefs.contains("show-body-preview"))
+                    .put("actualCheckpointSHA256",digest(explicit.readBytes())).toString())
+                File(dir,"diagnostic-draft-desk-rendered-after-old-privacy-checkpoint.json").writeBytes(explicit.readBytes())
+            }
             tap("paper-draft-desk-privacy-toggle");node("paper-draft-desk-privacy-toggle").assertIsOn()
             assertEquals(true,prefs.all["show-body-preview"])
             tap("paper-draft-desk-config-done");absent("paper-draft-desk-privacy-toggle")

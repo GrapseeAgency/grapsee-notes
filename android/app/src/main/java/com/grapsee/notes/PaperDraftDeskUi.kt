@@ -75,6 +75,7 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
     val read=m.paperDraftDeskReadFor(owner)
     val ready=read as? DraftDeskRead.Ready
     val observed=ready?.observation;val choice=ready?.snapshot?.choice(m.paperDraftDeskSelected)
+    val actionIncarnation=DraftDeskActionIncarnation(owner,read,choice?.source)
     val computed by produceState<DraftDeskMetricReceipt?>(null,choice){
         value=null
         if(choice!=null)value=withContext(Dispatchers.Default){DraftDeskMetricReceipt(choice,draftDeskMetrics(choice.draft))}
@@ -97,7 +98,9 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
         }
     }
     PaperPortraitPage(p,"paper-draft-desk"){
-        PaperPageHeader(p,"My desk",onBack){PaperTextAction(p,"Refresh","paper-draft-desk-refresh",enabled){m.refreshPaperDraftDesk(owner)}}
+        PaperPageHeader(p,"My desk",onBack){key(actionIncarnation){
+            PaperTextAction(p,"Refresh","paper-draft-desk-refresh",enabled){m.refreshPaperDraftDesk(owner)}
+        }}
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             Spacer(Modifier.height(7.dp))
@@ -107,7 +110,7 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                 PaperText("Choose a recovery copy",p,17f,true)
                 ready.snapshot.choices.forEach{candidate->
                     val selected=choice?.source==candidate.source
-                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                    key(DraftDeskActionIncarnation(owner,read,candidate.source)){Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
                         .testTag("paper-draft-desk-source-"+candidate.source.name.lowercase(java.util.Locale.ROOT))
                         .selectable(selected=selected,enabled=enabled,role=Role.RadioButton){m.choosePaperDraftDesk(owner,ready,candidate.source)}
                         .clip(RoundedCornerShape(10.dp)).background(if(selected)p.tint else p.fill).padding(horizontal=10.dp,vertical=5.dp),
@@ -118,7 +121,7 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                             PaperText(candidate.draft.title.ifBlank{"Untitled draft"},p,12.5f,color=p.secondary,maxLines=2)
                         }
                         if(candidate.source in (observed?.alreadyCommitted.orEmpty()))PaperText("Saved",p,12f,color=p.secondary)
-                    }
+                    }}
                 }
             }
             val shape=RoundedCornerShape(18.dp)
@@ -149,11 +152,11 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                     }
                     if(side){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                            PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)
+                            key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
                             Box(Modifier.weight(1f)){Detail()}
                         }
                     }else Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)
+                        key(actionIncarnation){PaperDraftWidgetArt(metrics?.words,choice!=null,primaryLabel,enabled&&ready!=null,::primaryAction)}
                         Box(Modifier.fillMaxWidth()){Detail()}
                     }
                 }
@@ -167,11 +170,11 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                 if(observed?.needsAttention==true)PaperText("A durable file could not be read. Your files have not been changed.",p,13f,color=p.destructive,maxLines=5)
                 if(ready!=null){
                     val current=ready.observation
-                    when{
+                    key(actionIncarnation){when{
                         current.canStartNew->PaperPrimary(p,primaryLabel,"paper-draft-desk-new",enabled,icon="Plus",onClick=::primaryAction)
                         current.canResumeExplicit(choice?.source)->PaperPrimary(p,primaryLabel,"paper-draft-desk-resume",enabled,icon="Pencil",onClick=::primaryAction)
                         else->PaperPrimary(p,primaryLabel,"paper-draft-desk-review",enabled,icon="FileText",onClick=::primaryAction)
-                    }
+                    }}
                     if(!current.canStartNew){
                         PaperText("Resolve the existing recovery copy before creating another draft. Nothing will be overwritten.",p,12.5f,color=p.secondary,maxLines=5)
                         if(choice?.source==DraftDeskSource.Explicit&&!current.canResumeExplicit(choice.source)&&!ready.snapshot.needsAttention&&ready.snapshot.media.available()!=null)
@@ -179,17 +182,17 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                         if(current.canResumeExplicit(choice?.source)&&ready.snapshot.media.available()!=null)
                             PaperText("The matching media checkpoint is kept until the existing editor resolves it.",p,12.5f,color=p.secondary,maxLines=4)
                     }
-                }else PaperPrimary(p,"Refresh","paper-draft-desk-retry",enabled,icon="RotateCcw"){m.refreshPaperDraftDesk(owner)}
-                PaperTextAction(p,"Configure widget","paper-draft-desk-config",enabled){m.openPaperDraftDeskConfig(owner)}
+                }else key(actionIncarnation){PaperPrimary(p,"Refresh","paper-draft-desk-retry",enabled,icon="RotateCcw"){m.refreshPaperDraftDesk(owner)}}
+                key(actionIncarnation){PaperTextAction(p,"Configure widget","paper-draft-desk-config",enabled){m.openPaperDraftDeskConfig(owner)}}
                 m.paperDraftDeskMessageFor(owner)?.let{message->
                     PaperText(message,p,13f,color=p.destructive,modifier=Modifier.testTag("paper-draft-desk-feedback"),maxLines=6)
-                    if(ready!=null)PaperTextAction(p,"Reload recovery state","paper-draft-desk-review-current",enabled){m.reviewPaperDraftDeskRecovery(owner,ready,choice?.source)}
+                    if(ready!=null)key(actionIncarnation){PaperTextAction(p,"Reload recovery state","paper-draft-desk-review-current",enabled){m.reviewPaperDraftDeskRecovery(owner,ready,choice?.source)}}
                 }
             }
             Spacer(Modifier.height(14.dp))
         }
     }
-    if(config!=null)PaperPopupTheme(p){
+    if(config!=null)key(owner,config){PaperPopupTheme(p){
         AlertDialog(onDismissRequest={m.closePaperDraftDeskConfig(owner,config)},containerColor=p.surface,title={PaperText("Configure Draft widget",p,19f,true)},
             text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                 PaperText("Artwork: Typewriter",p,14f,true)
@@ -202,5 +205,5 @@ private data class DraftDeskMetricReceipt(val choice:DraftDeskChoice,val metrics
                     Switch(checked=shown,onCheckedChange=null)
                 }
             }},confirmButton={PaperTextAction(p,"Done","paper-draft-desk-config-done"){m.closePaperDraftDeskConfig(owner,config)}})
-    }
+    }}
 }

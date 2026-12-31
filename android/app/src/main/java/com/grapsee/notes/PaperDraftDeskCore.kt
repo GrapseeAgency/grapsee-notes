@@ -51,6 +51,18 @@ internal sealed interface DraftDeskRead{
         val snapshot get()=observation.snapshot
     }
 }
+/** Native clickable modifier nodes must belong to the actual displayed read.
+ * Compose can otherwise update a retained node's onClick while an earlier
+ * accessibility action still references that exact node. Use true owner/read
+ * identity, including the actual rendered source, as its composition key. */
+internal class DraftDeskActionIncarnation(
+    private val owner:Any,private val read:DraftDeskRead,private val source:DraftDeskSource?
+){
+    override fun equals(other:Any?):Boolean=other is DraftDeskActionIncarnation&&
+        owner===other.owner&&read===other.read&&source==other.source
+    override fun hashCode():Int=31*(31*System.identityHashCode(owner)+System.identityHashCode(read))+(source?.hashCode()?:0)
+}
+
 internal fun draftDeskRequestCurrent(shown:DraftDeskRead.Ready,active:DraftDeskRead,shownOwner:Any,liveOwner:Any,
     routeCurrent:Boolean,shownSource:DraftDeskSource?,selectedSource:DraftDeskSource?,actual:DraftDeskObservation)=
     shown===active&&shownOwner===liveOwner&&routeCurrent&&shownSource==selectedSource&&shown.observation==actual

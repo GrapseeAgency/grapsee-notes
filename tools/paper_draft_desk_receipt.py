@@ -198,6 +198,27 @@ def actual_android_stages(d):
     require(touches.count("touch paper-draft-desk-tile")==1 and touches.count("touch paper-draft-desk-resume")==1 and touches.count("touch editor-save-draft")==1 and touches.count("touch editor-save")==1 and touches.count("touch paper-draft-desk-privacy-toggle")==2,"Actual New/Resume/Save/privacy touch evidence missing")
     return dict(pid=int(matches[0].group(1)),actualMilestones=MILESTONES)
 
+def prove_rendered_desk_actions(d,checkpoint,did):
+    actions=obj(d/"diagnostic-draft-desk-rendered-actions.json")
+    fields_expected={"actualOldResumeNodeId","actualOldTileNodeId","actualNewResumeNodeId","actualNewTileNodeId","actualReadChanged"}
+    require(set(actions)==fields_expected and actions["actualReadChanged"] is True,"Actual refreshed native action/read identity proof missing")
+    ids=[actions[k] for k in sorted(fields_expected-{"actualReadChanged"})]
+    require(all(type(i) is int and i>0 for i in ids) and len(set(ids))==4,"Actual old/current primary and tile native node identity reused")
+    states={}
+    for label in ("before-refresh","fresh-before-old-actions","after-old-resume","after-old-tile"):
+        state=obj(d/f"diagnostic-draft-desk-rendered-{label}.json")
+        require(set(state)=={"actualRoute","actualSameReadReference","actualReadIdentity","actualEditorOpen","actualDraftId","actualCanResume","actualPreview","actualCheckpointSHA256"} and state["actualRoute"]=="DraftDesk" and state["actualSameReadReference"] is True and type(state["actualReadIdentity"]) is int and state["actualEditorOpen"] is False and state["actualCanResume"] is True and state["actualPreview"] is False,"Actual stale-action changed editor/route/read/privacy or native proof incomplete: "+label)
+        same_id(state["actualDraftId"],did);same_hash(state["actualCheckpointSHA256"],checkpoint)
+        require(bytes_file(d/f"diagnostic-draft-desk-rendered-{label}-checkpoint.json")==checkpoint,"Actual stale-action changed durable raw checkpoint: "+label)
+        states[label]=state
+    fresh=states["fresh-before-old-actions"]["actualReadIdentity"]
+    require(fresh!=states["before-refresh"]["actualReadIdentity"] and all(states[x]["actualReadIdentity"]==fresh for x in ("after-old-resume","after-old-tile")),"Actual fresh read changed after obsolete real native callback")
+    config=obj(d/"diagnostic-draft-desk-rendered-config.json")
+    require(set(config)=={"actualOldPrivacyNodeId","actualNewPrivacyNodeId","actualConfigChanged","actualFreshConfigRetained","actualPreview","actualPreferencePresent","actualCheckpointSHA256"} and all(type(config[k]) is int and config[k]>0 for k in ("actualOldPrivacyNodeId","actualNewPrivacyNodeId")) and config["actualOldPrivacyNodeId"]!=config["actualNewPrivacyNodeId"] and config["actualConfigChanged"] is True and config["actualFreshConfigRetained"] is True and config["actualPreview"] is False and config["actualPreferencePresent"] is False,"Actual old configure request affected the current native action/preview")
+    same_hash(config["actualCheckpointSHA256"],checkpoint)
+    require(bytes_file(d/"diagnostic-draft-desk-rendered-after-old-privacy-checkpoint.json")==checkpoint,"Actual obsolete privacy callback changed durable checkpoint")
+    return dict(actions=actions,states=states,config=config)
+
 def android_case(d,label):
     guest=verify_android_guest(d,label)
     stages=actual_android_stages(d)
@@ -205,6 +226,7 @@ def android_case(d,label):
     require(checkpoint==bytes_file(d/"diagnostic-draft-desk-checkpoint-relaunch.json"),"Actual relaunch changed explicit draft bytes")
     saved=strict_json(checkpoint);exact_written(saved)
     did=same_id(saved.get("draftId"))
+    rendered=prove_rendered_desk_actions(d,checkpoint,did)
     require(saved.get("original") is None and type(saved.get("modified")) is int and saved["modified"]>0,"Actual new explicit draft/updated time not proved")
     final=bytes_file(d/"diagnostic-draft-desk-notebook-actual.json");book=strict_json(final)
     notes=actual_notes(book)
@@ -229,7 +251,7 @@ def android_case(d,label):
         if name in ("empty","committed-empty"):require("New note" in h and TITLE not in h,"Actual live empty desk missing")
         data=bytes_file(pic);pixels=png_pixels(data,891,1980,True)
         captures[name]=dict(pngSHA256=digest(data),hierarchySHA256=digest(bytes_file(hier)),pixels=pixels)
-    return dict(passed=True,guest=guest,draftId=did,noteId=nid,checkpointSHA256=digest(checkpoint),notebookSHA256=digest(final),observer=obs,native=stages,captures=captures)
+    return dict(passed=True,guest=guest,draftId=did,noteId=nid,checkpointSHA256=digest(checkpoint),notebookSHA256=digest(final),observer=obs,native=stages,renderedActions=rendered,captures=captures)
 
 def attachment(directory,stem,ext):
     groups=strict_json(bytes_file(directory/"manifest.json"))

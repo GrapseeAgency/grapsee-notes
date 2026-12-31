@@ -164,4 +164,30 @@ class DeskReceiptTests(unittest.TestCase):
         (self.d/"preflight-attempt.txt").unlink()
         with self.assertRaises(ValueError):r.verify_desk_external_retry(self.d,pre)
 
+    def synthetic_rendered_actions(self):
+        did="aaaaaaaa-0000-4000-8000-000000000002";checkpoint=b"synthetic-only raw draft"
+        self.put("diagnostic-draft-desk-rendered-actions.json",dict(actualOldResumeNodeId=10,actualOldTileNodeId=11,actualNewResumeNodeId=12,actualNewTileNodeId=13,actualReadChanged=True))
+        for label in ("before-refresh","fresh-before-old-actions","after-old-resume","after-old-tile"):
+            self.put(f"diagnostic-draft-desk-rendered-{label}.json",dict(actualRoute="DraftDesk",actualSameReadReference=True,actualReadIdentity=100 if label=="before-refresh" else 200,actualEditorOpen=False,actualDraftId=did,actualCanResume=True,actualPreview=False,actualCheckpointSHA256=r.digest(checkpoint)))
+            (self.d/f"diagnostic-draft-desk-rendered-{label}-checkpoint.json").write_bytes(checkpoint)
+        self.put("diagnostic-draft-desk-rendered-config.json",dict(actualOldPrivacyNodeId=25,actualNewPrivacyNodeId=35,actualConfigChanged=True,actualFreshConfigRetained=True,actualPreview=False,actualPreferencePresent=False,actualCheckpointSHA256=r.digest(checkpoint)))
+        (self.d/"diagnostic-draft-desk-rendered-after-old-privacy-checkpoint.json").write_bytes(checkpoint)
+        return did,checkpoint
+    def test_rendered_distinct_actual_action_incarnations(self):
+        did,c=self.synthetic_rendered_actions();proof=r.prove_rendered_desk_actions(self.d,c,did)
+        self.assertEqual(proof["actions"]["actualNewResumeNodeId"],12)
+        self.assertFalse(proof["config"]["actualPreview"])
+    def test_rendered_rejects_stale_node_read_editor_and_privacy_mutation(self):
+        for file,key,value in (
+            ("actions","actualNewResumeNodeId",10),("actions","actualReadChanged",False),
+            ("after-old-resume","actualEditorOpen",True),("after-old-tile","actualReadIdentity",201),
+            ("fresh-before-old-actions","actualRoute","Home"),("after-old-tile","actualPreview",True),
+            ("config","actualNewPrivacyNodeId",25),("config","actualFreshConfigRetained",False),("config","actualPreferencePresent",True),
+        ):
+            with self.subTest(file=file,key=key):
+                did,c=self.synthetic_rendered_actions();name=f"diagnostic-draft-desk-rendered-{file}.json";row=json.loads((self.d/name).read_text());row[key]=value;self.put(name,row)
+                with self.assertRaises(ValueError):r.prove_rendered_desk_actions(self.d,c,did)
+        did,c=self.synthetic_rendered_actions();(self.d/"diagnostic-draft-desk-rendered-after-old-tile-checkpoint.json").write_bytes(b"changed")
+        with self.assertRaises(ValueError):r.prove_rendered_desk_actions(self.d,c,did)
+
 if __name__=="__main__":unittest.main()
