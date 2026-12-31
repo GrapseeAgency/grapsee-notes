@@ -440,6 +440,19 @@ class PaperDraftExitOwnerNativeTest {
     @Test fun testPaperAllNotesSearchTagAndCollectionDeleteOwners(){
         pageFixture(GrapseeAppearanceStyle.Paper)
         val id=PaperBatchCFixture.uuid(2)
+        // The built-in Favorites row intentionally opens the separate Favorites route.
+        // Seed one genuine custom collection only in this disposable fixture so the
+        // Collection Detail destructive-owner proof exercises the actual collection route.
+        val fixtureBook=Notebook(book.toPath())
+        val fixtureBefore=fixtureBook.snapshot()
+        val collectionName="Owner proof collection"
+        assertTrue(fixtureBefore.collections.none{it.name==collectionName})
+        val fixtureAfter=fixtureBook.saveCollection(fixtureBefore,name=collectionName,
+            description="Synthetic route ownership fixture",tagIds=listOf("launch","design"),requireAll=true)
+        val collection=fixtureAfter.collections.single{it.name==collectionName}
+        assertEquals(fixtureBefore,fixtureAfter.copy(collections=fixtureBefore.collections))
+        assertEquals(fixtureAfter,Notebook(book.toPath()).snapshot())
+        assertEquals(listOf(id),collectionNotes(fixtureAfter,collection.id).map{it.id})
         ActivityScenario.launch(NotesActivity::class.java).use{s->
             busyFree(s);actualRouteOwnerTheme(s,GrapseeAppearanceStyle.Paper)
             tap("tab-more");tap("paper-more-all-notes");await("paper-all-notes")
@@ -472,7 +485,9 @@ class PaperDraftExitOwnerNativeTest {
             tap("tab-tags");await("expanded-tags");tap("tag-chip-launch");await("paper-tag-detail")
             val fromTag=actualPageRouteModalProof(s,id,"Tag",fromSearch)
             tap("tab-more");tap("paper-more-collections");await("paper-collections-library")
-            tap("paper-collection-favorites");await("paper-collection-detail")
+            tap("paper-collection-"+collection.id);await("paper-collection-detail")
+            screen.waitUntil(30000){model(s){m->m.expandedDestination==ExpandedDestination.Collection(collection.id)&&!m.busy}}
+            assertEquals(listOf(id),model(s){m->collectionNotes(m.snapshot(),collection.id).map{it.id}})
             val fromCollection=actualPageRouteModalProof(s,id,"Collection",fromTag)
             tap("tab-more");tap("paper-more-all-notes");await("paper-all-notes");busyFree(s)
             stalePageAction(s,fromCollection,null)

@@ -709,7 +709,7 @@ private fun NoteRow(n:Note,p:HomePalette,z:HomeMeasure,onOpen:()->Unit,onDelete:
         Box(Modifier.weight(1f).heightIn(min=z.d(110))
             .homePlate(p,z.d(29),Plate.Glass,if(p.dark)1.dp else 3.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min=z.d(110)),verticalAlignment=Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).clickable(role=Role.Button,onClick=onOpen).testTag("home-note-"+n.id)
+                Row(Modifier.weight(1f).heightIn(min=48.dp).clickable(role=Role.Button,onClick=onOpen).testTag("home-note-"+n.id)
                     .padding(z.d(7)),verticalAlignment=Alignment.CenterVertically) {
                     HomeNoteArtwork(n,p,z,artIndex)
                     Column(Modifier.weight(1f).padding(start=z.d(if(p.dark)32 else 22),end=z.d(4))) {
