@@ -854,12 +854,19 @@ let mediaCheckpointReadSchemaVersion=7
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
-    func read() throws -> EditorDraft? {
-        guard let bytes=try readPrivateRegularFile(url) else{return nil}
+    private func decode(_ bytes:Data) throws -> EditorDraft {
         try validateStrictPrivateJSON(bytes)
         let document = try JSONDecoder().decode(Document.self, from: bytes)
         guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
+    }
+    func read() throws -> EditorDraft? {
+        guard let bytes=try readPrivateRegularFile(url) else{return nil}
+        return try decode(bytes)
+    }
+    fileprivate func draftDeskRecord()throws->(EditorDraft,Data)?{
+        guard let bytes=try readPrivateRegularFile(url) else{return nil}
+        return (try decode(bytes),bytes)
     }
     func save(_ draft: EditorDraft, expected: EditorDraft?) throws {
         try NotesPersistence.transaction {
@@ -918,6 +925,10 @@ struct EditorMediaCheckpointStore: Sendable {
         guard let bytes=try readPrivateRegularFile(url) else{return nil}
         return try decode(bytes)
     }
+    fileprivate func draftDeskRecord()throws->(EditorMediaCheckpoint,Data)?{
+        guard let bytes=try readPrivateRegularFile(url) else{return nil}
+        return (try decode(bytes),bytes)
+    }
     func save(_ checkpoint:EditorMediaCheckpoint,expected:EditorMediaCheckpoint?)throws {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
@@ -968,5 +979,126 @@ func lookupEditorRecovery(notebook:FileNotesStore,drafts:EditorDraftStore,media:
             try drafts.discard(expected:draft);return .none
         }
         return .saved(draft)
+    }
+}
+
+/// A read-only, in-app widget snapshot. No cleanup, save, reminder mutation
+/// or permission prompt is performed merely by looking at the desk.
+struct PaperDraftDeskMetrics:Equatable,Sendable{
+    let words:Int
+    let characters:Int
+    let preview:String
+}
+struct PaperDraftDeskSnapshot:Equatable,Sendable{
+    let saved:EditorDraft?
+    let media:EditorMediaCheckpoint?
+    let savedNote:Note?
+    let mediaNote:Note?
+    let savedMetrics:PaperDraftDeskMetrics?
+    let mediaMetrics:PaperDraftDeskMetrics?
+    fileprivate let savedBytes:Data?
+    fileprivate let mediaBytes:Data?
+    var savedMatchesCommitted:Bool{
+        guard let saved,let savedNote else{return false}
+        return saved.matchesCommitted(savedNote)
+    }
+    var mediaMatchesCommitted:Bool{
+        guard let media,let mediaNote else{return false}
+        return media.draft.matchesCommitted(mediaNote)
+    }
+    var hasProtectedMedia:Bool{media != nil && !mediaMatchesCommitted}
+    var mayResumeSaved:Bool{saved != nil && !savedMatchesCommitted && !hasProtectedMedia}
+    var mayStartNew:Bool{saved==nil && media==nil}
+    var primaryAction:PaperDraftDeskAction?{
+        if hasProtectedMedia{return .reviewMedia}
+        if mayResumeSaved{return .resumeSaved}
+        if savedMatchesCommitted{return .openCommittedSaved}
+        if mediaMatchesCommitted{return .openCommittedMedia}
+        if mayStartNew{return .new}
+        return nil
+    }
+    // Read the actual visible writing, not raw checklist storage markers.
+    // This widget-only linguistic count leaves existing Notes counters alone.
+    static func visibleBody(_ draft:EditorDraft)->String{
+        guard draft.richVersion==1,draft.kind == .checklist else{return draft.body}
+        return draft.body.components(separatedBy:"\n").map{RichTextCore.parseTaskLine($0)?.text ?? RichTextCore.checklistProseText($0)}.joined(separator:"\n")
+    }
+    static func wordCount(_ draft:EditorDraft)->Int{countWords(visibleBody(draft))}
+    static func metrics(_ draft:EditorDraft)->PaperDraftDeskMetrics{
+        let body=visibleBody(draft)
+        return PaperDraftDeskMetrics(words:countWords(body),characters:body.count,preview:String(body.prefix(160)))
+    }
+    private static func countWords(_ body:String)->Int{
+        #if canImport(Darwin)
+        // The actual Apple linguistic word boundaries match the reference's
+        // word-like intent. Emoji/punctuation-only tokens do not count.
+        var count=0
+        body.enumerateSubstrings(in:body.startIndex..<body.endIndex,options:.byWords){word,_,_,_ in
+            if word?.contains(where:{$0.isLetter || $0.isNumber})==true{count+=1}
+        }
+        return count
+        #else
+        // Swift corelibs Foundation does not implement .byWords. The Linux
+        // host regression fallback counts Unicode grapheme letter/number
+        // runs (and internal apostrophes), not an Apple segmentation claim.
+        let characters=Array(body)
+        var count=0,inWord=false
+        for index in characters.indices{
+            let c=characters[index]
+            if c.isLetter || c.isNumber{
+                if !inWord{count+=1;inWord=true}
+            }else if inWord,(c=="'" || c=="’"),index+1<characters.count,
+                     characters[index+1].isLetter || characters[index+1].isNumber{
+                continue
+            }else{inWord=false}
+        }
+        return count
+        #endif
+    }
+}
+enum PaperDraftDeskAction:Equatable,Sendable{
+    case new,resumeSaved,reviewMedia,openCommittedSaved,openCommittedMedia
+}
+enum PaperDraftDeskOpening:Sendable{
+    case new,saved(EditorDraft),media(EditorMediaCheckpoint),committed(UUID)
+}
+func readPaperDraftDesk(notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->PaperDraftDeskSnapshot{
+    try NotesPersistence.transaction {
+        // Decode each actual regular file once. Retain the exact bytes used
+        // for the display, so selection CAS also catches same-ID rewrites,
+        // Unicode-equivalent bytes or metadata changes.
+        let saved=try drafts.draftDeskRecord()
+        let interrupted=try media.draftDeskRecord()
+        let actual=try notebook.snapshot()
+        let savedNote=saved.flatMap{record in actual.notes.first{$0.id==record.0.id}}
+        let mediaNote=interrupted.flatMap{record in actual.notes.first{$0.id==record.0.draft.id}}
+        return PaperDraftDeskSnapshot(saved:saved?.0,media:interrupted?.0,savedNote:savedNote,mediaNote:mediaNote,
+            savedMetrics:saved.map{PaperDraftDeskSnapshot.metrics($0.0)},
+            mediaMetrics:interrupted.map{PaperDraftDeskSnapshot.metrics($0.0.draft)},
+            savedBytes:saved?.1,mediaBytes:interrupted?.1)
+    }
+}
+func verifyPaperDraftDeskAction(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,
+                                notebook:FileNotesStore,drafts:EditorDraftStore,media:EditorMediaCheckpointStore)throws->PaperDraftDeskOpening{
+    try NotesPersistence.transaction {
+        let current=try readPaperDraftDesk(notebook:notebook,drafts:drafts,media:media)
+        guard current==expected else{throw NotesError.changedOnDisk}
+        switch action{
+        case .new:
+            guard current.mayStartNew else{throw NotesError.changedOnDisk}
+            return .new
+        case .resumeSaved:
+            guard current.mayResumeSaved,let saved=current.saved else{throw NotesError.changedOnDisk}
+            return .saved(saved)
+        case .reviewMedia:
+            guard current.hasProtectedMedia,let checkpoint=current.media else{throw NotesError.changedOnDisk}
+            return .media(checkpoint)
+        case .openCommittedSaved:
+            guard current.savedMatchesCommitted,let note=current.savedNote else{throw NotesError.changedOnDisk}
+            return .committed(note.id)
+        case .openCommittedMedia:
+            guard current.mediaMatchesCommitted,let note=current.mediaNote else{throw NotesError.changedOnDisk}
+            return .committed(note.id)
+        }
     }
 }

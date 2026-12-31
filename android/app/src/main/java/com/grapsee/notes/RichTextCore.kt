@@ -182,6 +182,21 @@ internal fun richExcerptWindowBounds(text:String,start:Int,end:Int):Pair<Int,Int
     return safeStart to text.length
 }
 
+/** Stream genuine editor graphemes for the in-app draft desk. No giant
+ * boundary array or partial user-visible prefix is needed for a count. */
+internal fun richGraphemeDeskSummary(text:String,previewLimit:Int):Pair<Int,Int>{
+    require(previewLimit>=0)
+    var count=0;var previewEnd=0
+    val matcher=extendedGrapheme.matcher(text)
+    while(matcher.find()){
+        val edge=matcher.end()
+        if(edge!=text.length&&indicConjunctBoundary(text,edge))continue
+        count++
+        if(edge<=previewLimit)previewEnd=edge
+    }
+    return count to previewEnd
+}
+
 fun validRichRuns(text:String,runs:List<RichRun>):Boolean {
     if(runs.isEmpty())return true
     if(runs.size>100000)return false

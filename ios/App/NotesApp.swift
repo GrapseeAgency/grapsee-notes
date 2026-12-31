@@ -306,6 +306,7 @@ private struct NotesList: View {
     @State private var reloadingNotebook=false
     @State private var rootMutation=false
     @State private var navigation = NotesNavigationState()
+    @State private var paperDraftDeskRefresh=UUID()
     @State private var paperRequestedFolderParent:String?
     @State private var paperCreateOrigin:PaperCreateOrigin?
     @State private var paperFolderSearchOrigins:[PaperCreateOrigin]=[]
@@ -390,6 +391,7 @@ private struct NotesList: View {
                 } else { unavailable }
             }
         }
+        .environment(\.paperDraftDeskUI,PaperDraftDeskUIContext(refreshID:paperDraftDeskRefresh,open:openPaperDraftDesk))
         .environment(\.paperReminderUI,state.reminderService.map{service in
             PaperReminderUIContext(service:service,noteTitle:{id in
                 state.book?.notes.first(where:{$0.id==id})?.displayTitle
@@ -637,6 +639,45 @@ private struct NotesList: View {
         }
     }
 
+    @MainActor private func openPaperDraftDesk(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,
+                                                displayedRootRefresh:UUID,stillCurrent:@MainActor ()->Bool)async throws{
+        guard stillCurrent(),displayedRootRefresh==paperDraftDeskRefresh,paper,expandedPageIsCurrent(.draftDesk),canOpenReminderNote,!routingReminder,
+              let book=state.book,book.isReadable,let drafts=state.draftStore,let media=state.mediaCheckpointStore
+        else{throw NotesError.changedOnDisk}
+        let owner=navigation,token=UUID()
+        openingEditorID=token
+        defer{if openingEditorID==token{openingEditorID=nil}}
+        let result=try await Task.detached(priority:.userInitiated){
+            try verifyPaperDraftDeskAction(action,expected:expected,notebook:book.store,drafts:drafts,media:media)
+        }.value
+        try Task.checkCancellation()
+        guard stillCurrent(),displayedRootRefresh==paperDraftDeskRefresh,openingEditorID==token,navigation==owner,
+              paper,expandedPageIsCurrent(.draftDesk),route==nil,drawingRoute==nil,
+              requestedEditor==nil,recoveredDraft==nil,recoveredMediaCheckpoint==nil,preview==nil,
+              preparingPreviewID==nil,attachmentRequest==nil,activeAttachmentRequest==nil,readingAttachment==nil,
+              !rootMutation,!reloadingNotebook,!routingReminder,!reminderPanelVisible,draftRecoveryError==nil,
+              editorCleanupNotice==nil,deleteTarget==nil,!showDeleteError,!metadataError,attachmentError==nil,
+              state.reminderNotice==nil,state.book?.isReadable==true,state.book?.store.url==book.store.url
+        else{throw NotesError.changedOnDisk}
+        switch result{
+        case .new:
+            beginEditor(EditRoute(note:nil))
+        case .saved(let draft):
+            route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
+                            draft:draft,previousSavedDraft:draft)
+        case .media(let checkpoint):
+            // The same native editor recovery route as the existing explicit
+            // Resume action, with exact original media/explicit expectations.
+            let draft=checkpoint.draft
+            route=EditRoute(note:draft.original,folderId:draft.folderId,initialCollectionID:draft.origin,
+                            draft:draft,previousSavedDraft:checkpoint.previousSavedDraft,
+                            previousMediaCheckpoint:checkpoint)
+        case .committed(let id):
+            guard state.book?.notes.contains(where:{$0.id==id})==true else{throw NotesError.changedOnDisk}
+            navigate(.detail(id))
+        }
+    }
+
     private func beginEditor(_ request: EditRoute) {
         do {
             guard let book=state.book else { throw NotesError.unreadable }
@@ -660,6 +701,7 @@ private struct NotesList: View {
     }
 
     private func finishEditorExit() {
+        paperDraftDeskRefresh=UUID()
         let outcome = pendingEditorExit
         pendingEditorExit = nil
         switch outcome {

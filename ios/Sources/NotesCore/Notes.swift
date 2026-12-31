@@ -9,7 +9,7 @@ enum ExpandedDestination: Hashable {
     case createFolder, search, tags, collection(String), favorites, detail(UUID), more
     case collections, tagForm(String?), collectionForm(String?), moveNote(UUID)
     case templates, attachments
-    case archive, bin, versions(UUID), notifications, settings, appearance, reminder(UUID), allNotes, create
+    case archive, bin, versions(UUID), notifications, settings, appearance, reminder(UUID), allNotes, create, draftDesk
 }
 enum AppRoute: Hashable {
     case expanded(ExpandedDestination)

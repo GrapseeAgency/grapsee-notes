@@ -352,6 +352,160 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertTrue(actualRestoredReader())
         proof("history-functional","Actual selected material version, comparison, canceled restore then explicitly confirmed true restore, prior current retained, selected historical deletion with Cancel safeguard; actual reopened reader text and old attachment. Independent persisted notebook verification required.")
     }
+    /// Separate noncanonical fresh Simulator journey: actual in-app Draft
+    /// desk, ordinary native writing and explicit saved draft; no system
+    /// widget, sample record, media injection or canonical layout credit.
+    func testActualDraftDeskExplicitRoundtripPrivacyAndRelaunch(){
+        diagnosticScreen="draft-desk"
+        let title="Paper Desk QA Cafe\u{0301}"
+        let body="Blue paper\nCafe\u{0301} garden"
+        func exactNativeValue(_ field:XCUIElement,_ expected:String){
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+                guard field.exists,let actual=field.value as? String else{return false}
+                return actual.utf16.elementsEqual(expected.utf16)
+            }),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:20),.completed,"Exact real native field text")
+            XCTAssertEqual(Array((field.value as? String ?? "").utf16),Array(expected.utf16))
+        }
+        func evidence(_ stage:String){
+            let shot=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+            shot.name="diagnostic-paper-draft-desk-"+stage;shot.lifetime = .keepAlways;add(shot)
+            let h=XCTAttachment(string:"NONCANONICAL actual Draft desk "+stage+"\n"+app.debugDescription)
+            h.name="diagnostic-paper-draft-desk-"+stage+"-hierarchy";h.lifetime = .keepAlways;add(h)
+        }
+        func desk(){
+            func activeDesk()->Bool{
+                app.state == .runningForeground && el("paper-draft-desk").exists &&
+                    el("paper-draft-desk-back").exists && el("paper-draft-desk-back").isHittable
+            }
+            func activeDetail()->Bool{
+                app.state == .runningForeground && el("expanded-detail").exists &&
+                    el("paper-page-back").exists && el("paper-page-back").isHittable
+            }
+            func activeRoot()->Bool{
+                app.state == .runningForeground && el("more-tab").exists && el("more-tab").isHittable &&
+                    !el("note-title").isHittable
+            }
+            let routeReady=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+                activeDesk() || activeDetail() || activeRoot()
+            }),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[routeReady],timeout:35),.completed,"Actual current foreground route after editor exit")
+            if !activeDesk(){
+                if activeDetail(){action("paper-page-back")}
+                if !activeDesk(){
+                    XCTAssertTrue(activeRoot())
+                    action("more-tab");action("paper-more-draft-desk")
+                }
+            }
+            wait("paper-draft-desk")
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+                activeDesk() && !self.el("paper-draft-desk-loading").exists &&
+                    self.el("paper-draft-desk-tile").exists && self.el("paper-draft-desk-tile").isEnabled
+            }),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:35),.completed,"Actual live Draft desk ready")
+            XCTAssertEqual(app.descendants(matching:.any).matching(identifier:"paper-draft-desk").count,1)
+            target("paper-draft-desk-tile")
+        }
+        func empty(){
+            desk()
+            wait("paper-draft-desk-empty");target("paper-draft-desk-tile");target("paper-draft-desk-new")
+            XCTAssertEqual(el("paper-draft-desk-tile").value as? String,"No word count")
+            XCTAssertFalse(el("paper-draft-desk-saved-title").exists)
+            XCTAssertFalse(el("paper-draft-desk-media-title").exists)
+            XCTAssertFalse(el("paper-draft-desk-resume").exists)
+        }
+        func saved(preview:Bool,stage:String){
+            desk()
+            let tile=el("paper-draft-desk-tile")
+            let exact=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+                tile.exists && tile.value as? String=="4 words" &&
+                    self.el("paper-draft-desk-saved-title").exists &&
+                    self.el("paper-draft-desk-saved-title").label.utf16.elementsEqual(title.utf16) &&
+                    self.el("paper-draft-desk-saved-counts").label=="4 words · 0 attachments" &&
+                    self.el("paper-draft-desk-saved-characters").label=="22 characters"
+            }),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[exact],timeout:30),.completed,"Actual durable draft title and real counts")
+            XCTAssertEqual(app.descendants(matching:.any).matching(identifier:"paper-draft-desk-saved").count,1)
+            XCTAssertFalse(el("paper-draft-desk-new").exists)
+            XCTAssertFalse(el("paper-draft-desk-media-title").exists)
+            target("paper-draft-desk-preview")
+            XCTAssertEqual(el("paper-draft-desk-preview").value as? String,preview ? "1":"0")
+            let owner=el("paper-draft-desk-saved")
+            let changed=owner.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@","Changed "))
+            XCTAssertEqual(changed.count,1);XCTAssertGreaterThan(changed.firstMatch.label.count,"Changed ".count)
+            let titleView=el("paper-draft-desk-saved-title");reveal(titleView)
+            XCTAssertTrue(full(titleView,hit:false))
+            let countView=el("paper-draft-desk-saved-counts");reveal(countView)
+            XCTAssertTrue(full(countView,hit:false))
+            let characters=el("paper-draft-desk-saved-characters");reveal(characters)
+            XCTAssertTrue(full(characters,hit:false))
+            if preview{
+                let actual=el("paper-draft-desk-saved-preview");wait("paper-draft-desk-saved-preview");reveal(actual)
+                XCTAssertTrue(full(actual,hit:false))
+                XCTAssertEqual(Array(actual.label.utf16),Array(body.utf16))
+            }else{
+                XCTAssertFalse(el("paper-draft-desk-saved-preview").exists)
+                XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@",body)).count,0)
+            }
+            target("paper-draft-desk-resume")
+            evidence(stage)
+        }
+        empty()
+        XCTAssertEqual(el("paper-draft-desk-preview").value as? String,"0")
+        evidence("empty")
+        // Actual tile itself invokes genuine New, rather than a preview.
+        action("paper-draft-desk-tile");wait("note-title")
+        let titleField=el("note-title");tap("note-title");titleField.typeText(title)
+        exactNativeValue(titleField,title)
+        let bodyField=el("note-body");tap("note-body");bodyField.typeText(body)
+        exactNativeValue(bodyField,body)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        evidence("actual-editor")
+        action("editor-more");action("editor-option-save-draft")
+        saved(preview:false,stage:"first-saved-hidden")
+        // Genuine refresh, real privacy control and underlying actual record.
+        action("paper-draft-desk-refresh");saved(preview:false,stage:"refreshed-hidden")
+        action("paper-draft-desk-preview")
+        saved(preview:true,stage:"explicit-preview")
+        app.terminate()
+        XCTAssertEqual(app.state,.notRunning)
+        // The separate read-only host observer samples the actual terminated
+        // app. This cannot substitute for either real XCUI state assertion.
+        Thread.sleep(forTimeInterval:3)
+        XCTAssertEqual(app.state,.notRunning)
+        app.launch();wait("new-note")
+        saved(preview:true,stage:"actual-relaunch-preview")
+        action("paper-draft-desk-preview");saved(preview:false,stage:"relaunch-hidden")
+        target("paper-draft-desk-resume") // independently real primary action and target
+        action("paper-draft-desk-tile");wait("note-title") // actual tile Resume action
+        exactNativeValue(el("note-title"),title);exactNativeValue(el("note-body"),body)
+        evidence("actual-resumed")
+        action("editor-save")
+        empty()
+        XCTAssertEqual(el("paper-draft-desk-preview").value as? String,"0")
+        evidence("actual-committed-empty")
+        // Reopen the genuinely saved note via the ordinary Search route.
+        action("paper-draft-desk-back")
+        if !el("search-notes").exists{action("notes-tab")}
+        action("search-notes")
+        let search=el("search-input");tap("search-input");search.typeText("Paper Desk QA")
+        exactNativeValue(search,"Paper Desk QA")
+        XCTAssertTrue(app.keyboards.firstMatch.exists);search.typeText("\n")
+        let keyboardGone=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[keyboardGone],timeout:20),.completed)
+        exactNativeValue(search,"Paper Desk QA")
+        let result=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-","Paper Desk QA"))
+        XCTAssertTrue(result.firstMatch.waitForExistence(timeout:25));XCTAssertEqual(result.count,1)
+        reveal(result.firstMatch);XCTAssertTrue(result.firstMatch.isHittable);result.firstMatch.tap()
+        wait("expanded-detail")
+        XCTAssertEqual(Array(el("detail-title-resting").label.utf16),Array(title.utf16))
+        action("detail-edit");wait("note-title")
+        exactNativeValue(el("note-title"),title);exactNativeValue(el("note-body"),body)
+        action("editor-cancel");wait("expanded-detail")
+        evidence("actual-saved-reopen")
+        proof("draft-desk-functional","Actual empty Draft widget tile opens new native editor, exact Unicode writing, explicit Save Draft, live title/word counts, real privacy opt-in and refresh, actual terminate/relaunch, preview hidden again, true Resume same body/title, actual Save removes visible draft, genuine reopened durable note. Independent actual private checkpoint/notebook identity and bytes required.")
+    }
+
     func testNativePaperSettingsJourney(){
         action("more-tab");capture("20");action("paper-more-settings");wait("paper-settings");capture("21")
         action("paper-settings-appearance");wait("paper-appearance")

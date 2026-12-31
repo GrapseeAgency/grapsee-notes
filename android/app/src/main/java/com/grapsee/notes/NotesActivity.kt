@@ -340,11 +340,12 @@ sealed interface ExpandedDestination {
     data class Collection(val id:String):ExpandedDestination
     data object Favorites:ExpandedDestination
     data object More:ExpandedDestination
+    data object DraftDesk:ExpandedDestination
     data object FolderLibrary:ExpandedDestination
     data class Folder(val id:String):ExpandedDestination
     data class Detail(val id:String):ExpandedDestination
     fun saveValue():String=when(this){
-        CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";FolderLibrary->"folderLibrary"
+        CreateFolder->"createFolder";Search->"search";Tags->"tags";Favorites->"favorites";More->"more";DraftDesk->"draftDesk";FolderLibrary->"folderLibrary"
         is CreateTag->if(id==null)"createTag"else"createTag:$id"
         is CreateCollection->if(id==null)"createCollection"else"createCollection:$id"
         CollectionsLibrary->"collectionsLibrary"
@@ -381,6 +382,7 @@ sealed interface ExpandedDestination {
             value=="tags"->Tags
             value=="favorites"->Favorites
             value=="more"->More
+            value=="draftDesk"->DraftDesk
             value=="folderLibrary"->FolderLibrary
             value.startsWith("collection:")&&value.length>11->Collection(value.substringAfter(':'))
             value.startsWith("detail:")&&value.length>7->Detail(value.substringAfter(':'))
@@ -423,6 +425,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         appearanceMode = mode
         appearancePreferences.edit().putString("mode", mode.storedValue).apply()
     }
+    private val draftDeskPreferences=app.getSharedPreferences("paper-draft-desk",android.content.Context.MODE_PRIVATE)
+    internal var paperDraftDeskShowPreview by mutableStateOf(draftDeskPreviewEnabled(draftDeskPreferences.all["show-body-preview"]));private set
     private val paperProfilePreferences=app.getSharedPreferences("paper-profile",android.content.Context.MODE_PRIVATE)
     internal var paperDisplayName by mutableStateOf(paperProfilePreferences.getString("display-name","").orEmpty());private set
     internal var paperTextSize by mutableIntStateOf(appearancePreferences.getInt("paper-text-size",1).coerceIn(0,2));private set
@@ -568,6 +572,118 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     private val recoverableHandoff get()=handoffRecord?.takeUnless{record->notes.any{committedDraftMatches(it,record.draft)}}
     val recoverableDraft get()=savedDraft!=null||savedDraftBroken||handoffBroken||recoverableHandoff!=null
     val canResumeSavedDraft get()=savedDraft!=null&&!savedDraftBroken||recoverableHandoff!=null
+    // New-only in-app Draft Desk reads the existing two private checkpoints.
+    // It owns no parallel draft store, and cannot commit or discard a note.
+    internal var paperDraftDeskRead by mutableStateOf<DraftDeskRead>(DraftDeskRead.Idle);private set
+    internal var paperDraftDeskSelected by mutableStateOf<DraftDeskSource?>(null);private set
+    internal var paperDraftDeskMessage by mutableStateOf<String?>(null);private set
+    internal var paperDraftDeskConfig by mutableStateOf<Any?>(null);private set
+    private var draftDeskReadOwner:Any?=null
+    private var draftDeskConfigOwner:Any?=null
+    private var draftDeskReadRequest:Any?=null
+    private var draftDeskActionOwner:Any?=null
+    private var draftDeskActionRequest by mutableStateOf<Any?>(null)
+    private fun draftDeskRouteCurrent(owner:Any)=owner===homeDeleteRouteOwner&&expandedDestination==ExpandedDestination.DraftDesk&&
+        draft==null&&drawingSession==null&&!drawingOpenPending&&!showRecoveryPrompt&&readable
+    internal fun paperDraftDeskReadFor(owner:Any):DraftDeskRead=
+        if(draftDeskReadOwner===owner&&owner===homeDeleteRouteOwner)paperDraftDeskRead else DraftDeskRead.Idle
+    internal fun paperDraftDeskMessageFor(owner:Any)=paperDraftDeskMessage.takeIf{draftDeskReadOwner===owner&&owner===homeDeleteRouteOwner}
+    internal fun paperDraftDeskConfigFor(owner:Any)=paperDraftDeskConfig.takeIf{draftDeskConfigOwner===owner&&owner===homeDeleteRouteOwner}
+    internal fun paperDraftDeskActionsEnabled(owner:Any)=draftDeskRouteCurrent(owner)&&draftDeskReadOwner===owner&&!busy&&draftDeskActionRequest==null&&paperDraftDeskConfig==null
+    private suspend fun inspectCurrentDraftDesk():DraftDeskObservation=withContext(Dispatchers.IO){
+        val slots=draftStore.inspectDraftDesk(handoffStore)
+        val durable=try{book.snapshot()}catch(e:CancellationException){throw e}catch(_:Exception){null}
+        observeDraftDesk(slots,durable)
+    }
+    private fun publishDraftDeskRead(owner:Any,observed:DraftDeskObservation){
+        draftDeskReadOwner=owner
+        paperDraftDeskRead=DraftDeskRead.Ready(observed)
+        if(observed.snapshot.choice(paperDraftDeskSelected)==null)paperDraftDeskSelected=observed.snapshot.choices.firstOrNull()?.source
+    }
+    internal fun ensurePaperDraftDesk(owner:Any){
+        if(!draftDeskRouteCurrent(owner)||busy)return
+        if(draftDeskReadOwner!==owner)refreshPaperDraftDesk(owner)
+    }
+    internal fun refreshPaperDraftDesk(owner:Any){
+        if(!draftDeskRouteCurrent(owner)||busy)return
+        if(draftDeskReadOwner!==owner){
+            paperDraftDeskSelected=null;paperDraftDeskConfig=null;draftDeskConfigOwner=null
+            if(draftDeskActionOwner!==owner){draftDeskActionRequest=null;draftDeskActionOwner=null}
+        }
+        if(draftDeskActionRequest!=null||paperDraftDeskConfig!=null)return
+        val request=Any();draftDeskReadOwner=owner;draftDeskReadRequest=request
+        paperDraftDeskRead=DraftDeskRead.Loading;paperDraftDeskMessage=null
+        viewModelScope.launch{
+            try{
+                val actual=inspectCurrentDraftDesk()
+                if(draftDeskReadRequest===request&&draftDeskRouteCurrent(owner))publishDraftDeskRead(owner,actual)
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){
+                if(draftDeskReadRequest===request&&draftDeskRouteCurrent(owner)){
+                    paperDraftDeskRead=DraftDeskRead.Idle
+                    paperDraftDeskMessage="Could not read the saved draft. Existing content is kept."
+                }
+            }
+        }
+    }
+    internal fun choosePaperDraftDesk(owner:Any,shown:DraftDeskRead.Ready,source:DraftDeskSource){
+        if(paperDraftDeskActionsEnabled(owner)&&paperDraftDeskRead===shown&&shown.snapshot.choice(source)!=null)paperDraftDeskSelected=source
+    }
+    internal fun openPaperDraftDeskConfig(owner:Any){
+        if(paperDraftDeskActionsEnabled(owner)){draftDeskConfigOwner=owner;paperDraftDeskConfig=Any()}
+    }
+    internal fun closePaperDraftDeskConfig(owner:Any,request:Any){
+        if(draftDeskRouteCurrent(owner)&&draftDeskConfigOwner===owner&&paperDraftDeskConfig===request){paperDraftDeskConfig=null;draftDeskConfigOwner=null}
+    }
+    internal fun setPaperDraftDeskPreview(owner:Any,request:Any,expected:Boolean,show:Boolean){
+        if(!draftDeskRouteCurrent(owner)||busy||draftDeskConfigOwner!==owner||paperDraftDeskConfig!==request||paperDraftDeskShowPreview!=expected)return
+        paperDraftDeskShowPreview=show
+        draftDeskPreferences.edit().putBoolean("show-body-preview",show).apply()
+    }
+    private fun deskModelMatches(actual:DraftDeskSnapshot)=
+        savedDraft==actual.explicit.available()&&savedDraftBroken==(actual.explicit==DraftDeskCheckpoint.Unreadable)&&
+        handoffRecord==actual.media.available()&&handoffBroken==(actual.media==DraftDeskCheckpoint.Unreadable)
+    private fun withCurrentDraftDeskRead(owner:Any,shown:DraftDeskRead.Ready,source:DraftDeskSource?,action:(DraftDeskObservation)->Unit){
+        if(!paperDraftDeskActionsEnabled(owner)||paperDraftDeskRead!==shown||paperDraftDeskSelected!=source)return
+        val ticket=Any();draftDeskActionOwner=owner;draftDeskActionRequest=ticket;paperDraftDeskMessage=null
+        viewModelScope.launch{
+            try{
+                val actual=inspectCurrentDraftDesk()
+                if(draftDeskActionRequest!==ticket||!draftDeskRouteCurrent(owner)||busy||paperDraftDeskConfig!=null)return@launch
+                if(!draftDeskRequestCurrent(shown,paperDraftDeskRead,owner,homeDeleteRouteOwner,true,source,paperDraftDeskSelected,actual)){
+                    publishDraftDeskRead(owner,actual)
+                    paperDraftDeskMessage="The recovery copies changed. Review the current draft before continuing."
+                    return@launch
+                }
+                action(actual)
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){if(draftDeskActionRequest===ticket&&draftDeskRouteCurrent(owner))paperDraftDeskMessage="Could not verify the exact recovery copy. Existing content is kept."}
+            finally{
+                if(draftDeskActionRequest===ticket){draftDeskActionRequest=null;draftDeskActionOwner=null}
+            }
+        }
+    }
+    internal fun newPaperDraftDeskNote(owner:Any,shown:DraftDeskRead.Ready){
+        if(!shown.observation.canStartNew)return
+        withCurrentDraftDeskRead(owner,shown,null){actual->
+            if(!actual.canStartNew||!deskModelMatches(actual.snapshot)||recoverableDraft){
+                paperDraftDeskMessage="A recovery copy needs review before creating another note. Existing content is kept."
+            }else open(null,newFolder=null)
+        }
+    }
+    internal fun resumePaperDraftDesk(owner:Any,shown:DraftDeskRead.Ready,source:DraftDeskSource){
+        if(!shown.observation.canResumeExplicit(source))return
+        withCurrentDraftDeskRead(owner,shown,source){actual->
+            if(!actual.canResumeExplicit(source)||!deskModelMatches(actual.snapshot)||!canResumeSavedDraft){
+                paperDraftDeskMessage="Reload the existing recovery state before resuming. Nothing was overwritten."
+            }else resumeSavedDraft()
+        }
+    }
+    internal fun reviewPaperDraftDeskRecovery(owner:Any,shown:DraftDeskRead.Ready,source:DraftDeskSource?){
+        // A distinct pending media/scan checkpoint goes through canonical
+        // actual reload and recovery/permission routing, never a second editor.
+        withCurrentDraftDeskRead(owner,shown,source){draftDeskReadOwner=null;reload()}
+    }
     var isRecordingVoice by mutableStateOf(false);internal set
     private var undoStack by mutableStateOf<List<Draft>>(emptyList())
     private var redoStack by mutableStateOf<List<Draft>>(emptyList())

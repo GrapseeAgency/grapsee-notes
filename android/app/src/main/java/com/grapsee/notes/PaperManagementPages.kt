@@ -109,6 +109,8 @@ private fun paperTimeLabel(time:Long)=DateFormat.getDateTimeInstance(DateFormat.
             if(regular){Spacer(Modifier.height(8.dp));PaperRule(p)}
             Spacer(Modifier.height(if(regular)22.dp else 18.dp));PaperMeasuredSettingsRow(p,"Settings","Settings","",tag="paper-more-settings",showDivider=!regular){onNavigate(ExpandedDestination.Settings)}
             Spacer(Modifier.height(14.dp))
+            PaperMeasuredSettingsRow(p,"Draft widget","FileText","",tag="paper-more-draft-desk"){onNavigate(ExpandedDestination.DraftDesk)}
+            Spacer(Modifier.height(14.dp))
         }
         PaperTabs(m,p,"more",{m.open(null)},onDraw={m.openDrawing(p.dark)},homeMarks=false)
     }

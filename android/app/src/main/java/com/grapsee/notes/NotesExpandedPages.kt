@@ -1182,6 +1182,7 @@ private fun ExpMore(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,onBack:()
     ExpSimpleRow(s,"Notifications","Local note reminders",ExpandedGlyph.Bell,tag="more-notifications"){onNavigate(ExpandedDestination.Notifications)}
     ExpSimpleRow(s,"Recently Deleted","${snap.deletedNotes.size} notes",ExpandedGlyph.Trash,tag="more-bin"){onNavigate(ExpandedDestination.Bin)}
     ExpSimpleRow(s,"Settings","Appearance and local preferences",ExpandedGlyph.Adjust,tag="more-settings"){onNavigate(ExpandedDestination.Settings)}
+    ExpSimpleRow(s,"Draft widget","Your actual saved draft",ExpandedGlyph.Note,tag="paper-more-draft-desk"){onNavigate(ExpandedDestination.DraftDesk)}
 }
 /** Original routes retain their established implementation; every real
  * new-only destination has a native fallback after style/restored route changes. */
@@ -1191,7 +1192,7 @@ internal fun useNativePaperExpandedRoute(paper:Boolean,destination:ExpandedDesti
     destination==ExpandedDestination.Attachments||destination is ExpandedDestination.AttachmentPreview||
     destination==ExpandedDestination.Templates||destination is ExpandedDestination.ShareNote||
     destination==ExpandedDestination.AllNotes||destination==ExpandedDestination.Create||
-    destination==ExpandedDestination.Settings||destination==ExpandedDestination.Appearance||
+    destination==ExpandedDestination.Settings||destination==ExpandedDestination.Appearance||destination==ExpandedDestination.DraftDesk||
     destination==ExpandedDestination.Bin||destination is ExpandedDestination.History||
     destination==ExpandedDestination.Archive||destination==ExpandedDestination.Notifications||destination is ExpandedDestination.Reminder
 @Composable
@@ -1205,6 +1206,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             is ExpandedDestination.CreateCollection->{PaperEditCollection(m,destination.id,onBack);return}
             ExpandedDestination.CollectionsLibrary->{PaperCollectionsLibrary(m,onBack,onNavigate);return}
             ExpandedDestination.More->{PaperMorePage(m,onNavigate);return}
+            ExpandedDestination.DraftDesk->{PaperDraftDeskPage(m,onBack);return}
             ExpandedDestination.AllNotes->{PaperAllNotesPage(m,onNavigate);return}
             ExpandedDestination.Archive->{PaperArchivePage(m,onBack,onNavigate);return}
             ExpandedDestination.Bin->{PaperBinPage(m,onBack);return}

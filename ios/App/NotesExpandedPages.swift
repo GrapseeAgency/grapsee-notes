@@ -403,6 +403,7 @@ struct ExpandedNotesPage: View {
         case .reminder:return "paper-reminder-page"
         case .allNotes:return "paper-all-notes"
         case .create:return "paper-create-page"
+        case .draftDesk:return "paper-draft-desk"
         case .tagForm:return "paper-tag-form"
         case .collectionForm:return "paper-collection-form"
         case .moveNote:return "paper-move-note"
@@ -418,7 +419,7 @@ struct ExpandedNotesPage: View {
         case .detail: return "expanded_detail_scene"
         case .more: return "expanded_favorites_scene"
         case .collections,.tagForm,.collectionForm:return "expanded_tags_scene"
-        case .attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create:return "expanded_favorites_scene"
+        case .attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create,.draftDesk:return "expanded_favorites_scene"
         case .moveNote:return "expanded_detail_scene"
         }
     }
@@ -1206,10 +1207,10 @@ struct ExpandedNotesPage: View {
     // Paper organizer/reader pages. Each route owns an independent native
     // draft and its real notebook identities; no reference content is painted.
     private var paperOnlyDestination:Bool{
-        switch destination{case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create:return true;default:return false}
+        switch destination{case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create,.draftDesk:return true;default:return false}
     }
     private var paperOrganizingDestination:Bool{
-        switch destination{case .tags,.collections,.tagForm,.collectionForm,.collection,.favorites,.detail,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create,.more:return true;default:return false}
+        switch destination{case .tags,.collections,.tagForm,.collectionForm,.collection,.favorites,.detail,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create,.draftDesk,.more:return true;default:return false}
     }
     @ViewBuilder private var paperOrganizingPage:some View{
         switch destination{
@@ -1232,6 +1233,7 @@ struct ExpandedNotesPage: View {
         case .reminder(let id):paperReminderPage(id)
         case .allNotes:paperAllNotesPage
         case .create:paperCreatePage
+        case .draftDesk:PaperDraftDeskPage(notebook:book.store,close:onBack)
         case .more:paperMorePage
         default:EmptyView()
         }
@@ -2588,6 +2590,7 @@ struct ExpandedNotesPage: View {
             paperSettingsRow("Archive",glyph:"Archive",value:String(book.notes.filter(\.archived).count),id:"more-archive"){onNavigate(.archive)}
             paperSettingsRow("Recently deleted",glyph:"Trash2",value:String(book.deletedNotes.count),id:"paper-more-bin"){onNavigate(.bin)}
             paperSettingsRow("Settings",glyph:"Settings",id:"paper-more-settings"){onNavigate(.settings)}.padding(.top,23)
+            paperSettingsRow("Draft widget",glyph:"BookOpen",id:"paper-more-draft-desk"){onNavigate(.draftDesk)}
         },footer:{paperOrganizingRail("More")})
     }
     private var paperAllNotesPage:some View{
@@ -3255,7 +3258,7 @@ struct ExpandedNotesPage: View {
         case .favorites: favorites(u)
         case .detail(let id): detail(id,u)
         case .more: moreContent(u)
-        case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create: paperOrganizingPage
+        case .collections,.tagForm,.collectionForm,.moveNote,.attachments,.templates,.archive,.bin,.versions,.notifications,.settings,.appearance,.reminder,.allNotes,.create,.draftDesk: paperOrganizingPage
         }
     }
     private func text(_ value: String, _ size: CGFloat, _ u: CGFloat, serif: Bool = false, bold: Bool = false) -> Text {
@@ -5575,6 +5578,269 @@ private struct PaperSavedReminderPage:View{
                 guard latest==expected else{existing=latest;loadedDate=nil;if let latest{adopt(latest)};error="The reminder changed. Review it before removing.";return}
                 try await service.cancel(id:expected.id,expected:expected,checkExpected:true);existing=nil;close()
             }catch{self.error="The reminder cancellation could not be verified. Your note is unchanged."}
+        }
+    }
+}
+
+/// A genuine local in-app Draft widget. No launcher grant, fake widget
+/// configuration, exported title or automatic recovery mutation.
+struct PaperDraftDeskUIContext {
+    let refreshID:UUID
+    let open:@MainActor (PaperDraftDeskAction,PaperDraftDeskSnapshot,UUID,@MainActor ()->Bool) async throws -> Void
+}
+private struct PaperDraftDeskUIKey:EnvironmentKey{
+    static let defaultValue:PaperDraftDeskUIContext?=nil
+}
+extension EnvironmentValues{
+    var paperDraftDeskUI:PaperDraftDeskUIContext?{
+        get{self[PaperDraftDeskUIKey.self]}
+        set{self[PaperDraftDeskUIKey.self]=newValue}
+    }
+}
+private struct PaperDraftDeskLoadKey:Hashable{
+    let root:UUID?
+    let refresh:UUID
+}
+private struct PaperDraftDeskPage:View{
+    let notebook:FileNotesStore
+    let close:()->Void
+    @Environment(\.paperDraftDeskUI) private var context
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
+    @AppStorage("grapsee.paper.draftWidget.preview") private var showPreview=false
+    @State private var snapshot:PaperDraftDeskSnapshot?
+    @State private var refreshID=UUID()
+    @State private var loadOwner=UUID()
+    @State private var pageActive=false
+    @State private var loading=true
+    @State private var opening=false
+    @State private var feedback:String?
+    private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var featuredMetrics:PaperDraftDeskMetrics?{
+        guard let snapshot else{return nil}
+        if snapshot.hasProtectedMedia{return snapshot.mediaMetrics}
+        return snapshot.savedMetrics ?? snapshot.mediaMetrics
+    }
+    private var tileStatus:String{
+        if loading{return "Checking"}
+        guard let snapshot else{return "Unavailable"}
+        if snapshot.hasProtectedMedia{return "Recovery copy"}
+        if let _=snapshot.saved{return snapshot.savedMatchesCommitted ? "Already saved":"Saved draft"}
+        return snapshot.mediaMatchesCommitted ? "Already saved":"No draft"
+    }
+    private var tileAction:(PaperDraftDeskAction,String)?{
+        guard let action=snapshot?.primaryAction else{return nil}
+        switch action{
+        case .reviewMedia:return (action,"Review interrupted media")
+        case .resumeSaved:return (action,"Resume draft")
+        case .openCommittedSaved,.openCommittedMedia:return (action,"Open saved note")
+        case .new:return (action,"New note")
+        }
+    }
+    var body:some View{
+        VStack(spacing:0){
+            ZStack{
+                PaperCopy(value:"My desk",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                HStack{
+                    Button(action:close){
+                        GrapseePaperIcon(name:"ChevronLeft",size:23,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("Back").accessibilityIdentifier("paper-draft-desk-back")
+                    Spacer()
+                    Button{requestRefresh()}label:{
+                        GrapseePaperIcon(name:"RotateCw",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
+                    }.accessibilityLabel("Refresh draft widget").accessibilityIdentifier("paper-draft-desk-refresh")
+                        .disabled(loading || opening)
+                }.padding(.horizontal,8)
+            }.frame(minHeight:44)
+            ScrollView{
+                VStack(alignment:.leading,spacing:16){
+                    VStack(alignment:.leading,spacing:6){
+                        PaperCopy(value:"Widget desk",size:29,bold:true,color:p.text)
+                        PaperCopy(value:"Tap a widget to open it. Use the action beneath for a quick update.",size:14,color:p.secondary)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    draftTile
+                        .frame(maxWidth:.infinity)
+                    PaperCopy(value:"Configure",size:17,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
+                    previewPreference
+                    if loading{ProgressView("Checking saved drafts…").accessibilityIdentifier("paper-draft-desk-loading")}
+                    if let feedback{
+                        PaperCopy(value:feedback,size:13,color:p.destructive)
+                            .accessibilityIdentifier("paper-draft-desk-feedback")
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    if let snapshot,!loading{
+                        records(snapshot)
+                    }
+                    PaperCopy(value:"This widget reads the private local notebook. No draft is published or automatically saved.",size:12,color:p.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }.padding(22).frame(maxWidth:540).frame(maxWidth:.infinity,alignment:.top)
+            }.scrollIndicators(.hidden)
+        }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("paper-draft-desk")
+            .onAppear{pageActive=true}
+            .task(id:PaperDraftDeskLoadKey(root:context?.refreshID,refresh:refreshID)){await load()}
+            .onDisappear{pageActive=false;loadOwner=UUID();opening=false}
+    }
+    private var draftTile:some View{
+        let count=featuredMetrics.map{String($0.words)} ?? "—"
+        let rose=Color(red:0x8c/255.0,green:0x35/255.0,blue:0x44/255.0)
+        let ink=Color(red:0x26/255.0,green:0x20/255.0,blue:0x39/255.0)
+        // A delayed tap belongs to the exact rendered durable owner,
+        // not a replacement snapshot that happened to arrive meanwhile.
+        let displayed=snapshot,displayedAction=tileAction,displayedOwner=loadOwner
+        return Button{
+            guard let expected=displayed,let action=displayedAction?.0 else{return}
+            perform(action,expected:expected,owner:displayedOwner)
+        }label:{
+          VStack(spacing:6){
+            ZStack(alignment:.topLeading){
+                // Exact supplied blank Typewriter artwork, never the sample
+                // 642-word example. Only real native text occupies live slots.
+                Image("paper_widget_draft_typewriter").resizable().scaledToFit()
+                    .frame(width:175,height:175).accessibilityHidden(true)
+                if !textSize.isAccessibilitySize{
+                    PaperCopy(value:"Draft",size:11.333,bold:true,color:rose)
+                        .lineLimit(1).minimumScaleFactor(0.6).frame(width:91.98)
+                        .position(x:75.577,y:36.878)
+                    PaperCopy(value:count,size:23.667,bold:true,color:ink)
+                        .lineLimit(1).minimumScaleFactor(0.55).frame(width:91.98)
+                        .position(x:75.577,y:64.107)
+                    PaperCopy(value:featuredMetrics==nil ? "": "words",size:10.667,bold:true,color:rose)
+                        .lineLimit(1).minimumScaleFactor(0.6).frame(width:91.98)
+                        .position(x:75.577,y:88.614)
+                }
+            }.frame(width:175,height:175).accessibilityHidden(true)
+            if textSize.isAccessibilitySize,featuredMetrics != nil{
+                PaperCopy(value:count+" words",size:17,bold:true,color:p.text)
+            }
+            PaperCopy(value:tileStatus,size:15,bold:true,color:p.text)
+            if let (_,title)=displayedAction{
+                PaperCopy(value:title,size:13,bold:true,color:p.action)
+            }
+          }.frame(minHeight:44).contentShape(Rectangle())
+        }.disabled(displayedAction==nil || loading || opening || context==nil)
+            .accessibilityLabel("Draft widget, "+tileStatus)
+            .accessibilityValue(featuredMetrics == nil ? "No word count":count+" words")
+            .accessibilityHint(displayedAction?.1 ?? "Refresh to check the draft")
+            .accessibilityIdentifier("paper-draft-desk-tile")
+    }
+    private var previewPreference:some View{
+        let displayedOwner=loadOwner
+        return Button{
+            guard pageActive,loadOwner==displayedOwner,!opening else{return}
+            showPreview.toggle()
+        }label:{
+            HStack{
+                VStack(alignment:.leading,spacing:3){
+                    PaperCopy(value:"Show writing preview",size:14.8,bold:true,color:p.text)
+                    PaperCopy(value:"Only inside this app",size:12,color:p.secondary)
+                }
+                Spacer()
+                Toggle("Show writing preview",isOn:$showPreview).labelsHidden().tint(p.primaryFill)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(maxWidth:.infinity,minHeight:54).contentShape(Rectangle())
+        }.accessibilityLabel("Show writing preview").accessibilityValue(showPreview ? "1":"0")
+            .accessibilityAddTraits(showPreview ? .isSelected:[]).accessibilityIdentifier("paper-draft-desk-preview")
+    }
+    @ViewBuilder private func records(_ value:PaperDraftDeskSnapshot)->some View{
+        let displayedOwner=loadOwner
+        if let checkpoint=value.media,let metrics=value.mediaMetrics{
+            VStack(alignment:.leading,spacing:9){
+                recordInfo(checkpoint.draft,metrics:metrics,title:value.mediaMatchesCommitted ? "Interrupted copy already saved":"Interrupted media recovery",id:"paper-draft-desk-media")
+                if value.mediaMatchesCommitted{
+                    deskButton("Open saved note",id:"paper-draft-desk-open-media",enabled:true){perform(.openCommittedMedia,expected:value,owner:displayedOwner)}
+                }else{
+                    PaperCopy(value:"Review this recovery copy before resuming a separate saved draft. No unfinished attachment is claimed.",size:12.5,color:p.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                    deskButton("Review interrupted media",id:"paper-draft-desk-review",enabled:true){perform(.reviewMedia,expected:value,owner:displayedOwner)}
+                }
+            }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+        }
+        if let draft=value.saved,let metrics=value.savedMetrics{
+            VStack(alignment:.leading,spacing:9){
+                recordInfo(draft,metrics:metrics,title:value.savedMatchesCommitted ? "Draft copy already saved":"Saved draft",id:"paper-draft-desk-saved")
+                if value.savedMatchesCommitted{
+                    deskButton("Open saved note",id:"paper-draft-desk-open-saved",enabled:true){perform(.openCommittedSaved,expected:value,owner:displayedOwner)}
+                }else{
+                    if !value.mayResumeSaved{
+                        PaperCopy(value:"The saved draft is kept separately. Review interrupted media first.",size:12.5,color:p.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                    deskButton("Resume draft",id:"paper-draft-desk-resume",enabled:value.mayResumeSaved){perform(.resumeSaved,expected:value,owner:displayedOwner)}
+                }
+            }.padding(14).background(p.fill,in:RoundedRectangle(cornerRadius:14))
+        }
+        if value.mayStartNew{
+            PaperCopy(value:"No saved draft yet. Start writing, then explicitly Save draft to see it here.",size:14,color:p.secondary)
+                .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("paper-draft-desk-empty")
+            deskButton("New note",id:"paper-draft-desk-new",enabled:true){perform(.new,expected:value,owner:displayedOwner)}
+        }
+    }
+    private func recordInfo(_ draft:EditorDraft,metrics:PaperDraftDeskMetrics,title:String,id:String)->some View{
+        let name=draft.title.trimmingCharacters(in:.whitespacesAndNewlines)
+        let words=metrics.words
+        return VStack(alignment:.leading,spacing:6){
+            PaperCopy(value:title,size:12.8,bold:true,color:p.action)
+            PaperCopy(value:name.isEmpty ? "Untitled":name,size:18,bold:true,color:p.text)
+                .fixedSize(horizontal:false,vertical:true)
+                .accessibilityIdentifier(id+"-title")
+            PaperCopy(value:"\(words) "+(words==1 ? "word":"words")+" · \(draft.attachments.count) "+(draft.attachments.count==1 ? "attachment":"attachments"),size:13,color:p.secondary)
+                .accessibilityIdentifier(id+"-counts")
+            PaperCopy(value:String(metrics.characters)+" characters",size:12,color:p.secondary)
+                .accessibilityIdentifier(id+"-characters")
+            PaperCopy(value:"Changed "+draft.updatedAt.formatted(date:.abbreviated,time:.shortened),size:12,color:p.secondary)
+            if showPreview,!metrics.preview.isEmpty{
+                PaperCopy(value:metrics.preview,size:14,color:p.text).lineLimit(4)
+                    .accessibilityIdentifier(id+"-preview")
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .accessibilityElement(children:.contain).accessibilityIdentifier(id)
+    }
+    private func deskButton(_ title:String,id:String,enabled:Bool,action:@escaping()->Void)->some View{
+        Button(action:action){
+            PaperCopy(value:title,size:15,bold:true,color:p.onPrimary)
+                .padding(.horizontal,12).frame(maxWidth:.infinity,minHeight:49)
+                .background(p.primaryFill.opacity(enabled ? 1:0.4),in:RoundedRectangle(cornerRadius:13))
+                .contentShape(Rectangle())
+        }.disabled(!enabled || opening || loading || context==nil).accessibilityIdentifier(id)
+    }
+    @MainActor private func requestRefresh(){
+        guard pageActive,!opening else{return}
+        loadOwner=UUID();snapshot=nil;loading=true;feedback=nil;refreshID=UUID()
+    }
+    @MainActor private func load()async{
+        guard !opening else{return}
+        let token=UUID();loadOwner=token;snapshot=nil;loading=true;feedback=nil
+        let store=notebook
+        let directory=store.url.deletingLastPathComponent()
+        let worker=Task.detached(priority:.userInitiated){
+            try readPaperDraftDesk(notebook:store,drafts:EditorDraftStore(url:directory.appendingPathComponent("editor-draft.json")),
+                                  media:EditorMediaCheckpointStore(url:directory.appendingPathComponent("editor-handoff.json")))
+        }
+        do{
+            let value=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+            guard pageActive,loadOwner==token,!Task.isCancelled else{return}
+            snapshot=value;loading=false
+        }catch{
+            guard pageActive,loadOwner==token,!Task.isCancelled else{return}
+            loading=false;feedback="The local draft or media recovery copy could not be read safely. Nothing was replaced. Refresh to check again."
+        }
+    }
+    @MainActor private func perform(_ action:PaperDraftDeskAction,expected:PaperDraftDeskSnapshot,owner:UUID){
+        guard pageActive,loadOwner==owner,!opening,!loading,snapshot==expected,let context else{return}
+        opening=true;feedback=nil
+        Task{@MainActor in
+            defer{if loadOwner==owner{opening=false}}
+            do{
+                try await context.open(action,expected,context.refreshID){
+                    pageActive && loadOwner==owner && snapshot==expected
+                }
+            }catch{
+                guard pageActive,loadOwner==owner else{return}
+                // Never replace a different draft or let an older callback
+                // hide a newer view. Re-read on an explicit refresh.
+                snapshot=nil;feedback="The draft changed or is unavailable. Refresh before trying again."
+            }
         }
     }
 }

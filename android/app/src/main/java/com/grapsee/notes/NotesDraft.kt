@@ -174,6 +174,15 @@ internal class DraftFileStore(private val path:Path){
     }
     fun load():Draft?=synchronized(writerLock){loadExplicitLocked()}
     fun loadHandoff():MediaHandoffRecord?=synchronized(writerLock){loadHandoffLocked()}
+    /** Both actual checkpoint slots are read under their existing shared
+     * writer lock. No claim, merge, provider operation or file write. */
+    internal fun inspectDraftDesk(handoff:DraftFileStore):DraftDeskSnapshot=synchronized(writerLock){
+        val explicit=try{loadExplicitLocked()?.let{DraftDeskCheckpoint.Available(it)}?:DraftDeskCheckpoint.Missing}
+            catch(_:Exception){DraftDeskCheckpoint.Unreadable}
+        val media=try{handoff.loadHandoffLocked()?.let{DraftDeskCheckpoint.Available(it)}?:DraftDeskCheckpoint.Missing}
+            catch(_:Exception){DraftDeskCheckpoint.Unreadable}
+        DraftDeskSnapshot(explicit,media)
+    }
     fun explicitFingerprint(expected:Draft?):String?=synchronized(writerLock){
         if(loadExplicitLocked()!=expected)throw DraftCheckpointChanged()
         if(expected==null)null else MessageDigest.getInstance("SHA-256").digest(readLocalRegularFile(path)?:throw DraftCheckpointChanged())

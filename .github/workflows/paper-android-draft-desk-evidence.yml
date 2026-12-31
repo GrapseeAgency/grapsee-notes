@@ -1,0 +1,80 @@
+# Scoped noncanonical Android data/route ownership verification; no release or Apple jobs.
+name: Grapsee Paper Android Draft Desk native evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-android-draft-desk-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  android:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-android-draft-desk-native]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Initialize separate native Draft Desk evidence and fresh AVD paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nANDROID_AVD_HOME=%s\n' "$RUNNER_TEMP/paper-android-draft-desk" "$RUNNER_TEMP/paper-android-draft-desk-avd" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-android-draft-desk" "$RUNNER_TEMP/paper-android-draft-desk-avd"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact source, host tests and compiled genuine native APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/paper_draft_desk_source_proof.py android > "$EVIDENCE/source-manifest-before.json"
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          python3 tools/check-writing-command-parity.py --self-test --require-callout --require-opening-lead
+          python3 tools/check-note-personalization.py --self-test
+          python3 -m unittest discover -s tools -p 'test_paper_draft_desk_receipt.py'
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          (
+            cd android
+            bash gradlew --no-daemon -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          ) 2>&1 | tee "$EVIDENCE/build.log"
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > "$EVIDENCE/build-proof.txt"
+          printf 'sha=%s\n' "$GITHUB_SHA" >> "$EVIDENCE/build-proof.txt"
+          python3 tools/paper_draft_desk_source_proof.py android > "$EVIDENCE/source-manifest-after.json"
+          cmp "$EVIDENCE/source-manifest-before.json" "$EVIDENCE/source-manifest-after.json"
+          python3 - "$EVIDENCE" <<'PY'
+          import json,sys
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          import shutil
+          paths=sorted(Path("android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          evidence=Path(sys.argv[1]);raw=evidence/"host-results";raw.mkdir()
+          counts=dict(tests=0,failures=0,errors=0,skipped=0,suites=len(paths))
+          for path in paths:
+              assert path.is_file() and not path.is_symlink()
+              shutil.copyfile(path,raw/path.name)
+              suite=ET.parse(raw/path.name).getroot()
+              assert suite.tag=="testsuite"
+              for key in ("tests","failures","errors","skipped"):
+                  counts[key]+=int(suite.attrib[key])
+          assert counts["tests"]>0 and counts["suites"]>0 and counts["failures"]==counts["errors"]==counts["skipped"]==0
+          (evidence/"host-test-proof.json").write_text(json.dumps(counts,sort_keys=True)+"\n")
+          PY
+      - name: Exercise real Draft Desk in two separate official guests
+        shell: bash
+        run: bash tools/paper-android-draft-desk-case.sh
+      - name: Seal strict actual native Draft Desk evidence
+        if: always()
+        shell: bash
+        run: python3 tools/paper_draft_desk_receipt.py --platform android --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+      - name: Preserve native evidence including true failures, never APKs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-android-draft-desk-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-android-draft-desk/
+          if-no-files-found: error
+          retention-days: 7
