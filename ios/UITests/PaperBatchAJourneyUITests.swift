@@ -71,7 +71,16 @@ final class PaperBatchAJourneyUITests:XCTestCase {
     private func action(_ id:String){target(id);tap(id)}
     private func input(_ id:String,_ value:String){
         tap(id);let field=el(id)
-        field.typeText(value);XCTAssertEqual(field.value as? String,value)
+        field.typeText(value)
+        // XCUI may initially observe only the first real keystroke while
+        // UIKit commits the remaining typed text. Do not submit until the
+        // same actual field has its complete exact value and keyboard.
+        let typed=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            self.app.state == .runningForeground && field.exists && field.isEnabled &&
+                field.value as? String == value && self.app.keyboards.firstMatch.exists
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[typed],timeout:15),.completed,"Actual complete typed value before Return: "+id)
+        XCTAssertEqual(field.value as? String,value)
         // Actual native keyboard Done/Search submit, not a fake replacement.
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10))
         field.typeText("\n")

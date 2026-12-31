@@ -322,8 +322,34 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertTrue(el("paper-version-"+uuid(503)).exists)
         action("paper-version-delete");menuText("Delete version");waitMissing("paper-version-"+uuid(503))
         app.terminate();app.launch();openProduct()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@","The launch date is 15 January.")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts["Prior launch.txt"].exists)
+        let paragraph="The launch date is 15 January. The first release should make it easy to capture an idea and find it again."
+        let priorFileId="detail-attachment-"+uuid(2102).lowercased()
+        // The actual reader uses UIKit TextView owner/child rather than a
+        // StaticText. The owner value is abbreviated by accessibility; the
+        // genuine labelled native child carries the complete paragraph.
+        func actualRestoredReader()->Bool{
+            guard app.state == .runningForeground,el("expanded-detail").exists,
+                  !app.keyboards.firstMatch.exists,
+                  el("detail-title-resting").label=="Product Roadmap",
+                  let viewport=primaryScroll("detail-rich-line-1") else{return false}
+            let ownerMatches=app.textViews.matching(identifier:"detail-rich-line-1")
+            guard ownerMatches.count==1 else{return false}
+            let owner=ownerMatches.firstMatch
+            guard full(owner,inside:viewport,hit:false) else{return false}
+            let text=owner.descendants(matching:.textView).matching(NSPredicate(format:"label == %@",paragraph))
+            guard text.count==1,full(text.firstMatch,inside:viewport,hit:false) else{return false}
+            let files=app.buttons.matching(identifier:priorFileId)
+            guard files.count==1 else{return false}
+            let file=files.firstMatch
+            let label=file.staticTexts.matching(NSPredicate(format:"label == %@","Prior launch.txt"))
+            return file.label=="Prior launch.txt, 30 bytes" &&
+                full(file,inside:viewport) && file.isEnabled &&
+                file.frame.width>=43.99 && file.frame.height>=43.99 &&
+                label.count==1 && full(label.firstMatch,inside:viewport,hit:false)
+        }
+        let actualReader=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in actualRestoredReader()}),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[actualReader],timeout:25),.completed,"Exact actual restored rich reader paragraph and prior attachment")
+        XCTAssertTrue(actualRestoredReader())
         proof("history-functional","Actual selected material version, comparison, canceled restore then explicitly confirmed true restore, prior current retained, selected historical deletion with Cancel safeguard; actual reopened reader text and old attachment. Independent persisted notebook verification required.")
     }
     func testNativePaperSettingsJourney(){

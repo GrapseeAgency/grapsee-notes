@@ -308,6 +308,7 @@ struct ExpandedNotesPage: View {
     @State private var mutationLabel="Updating…"
     @State private var pageActive=true
     @FocusState private var searchFocused: Bool
+    @State private var paperSearchNativeFocused=false
     @FocusState private var paperOrganizerFocus:String?
     @State private var paperOrganizerNativeFocus:String?
     @State private var paperOrganizerFormOwner=UUID()
@@ -324,6 +325,7 @@ struct ExpandedNotesPage: View {
     @State private var grid = false
     @State private var paperFavoritesEditing=false
     @State private var paperPinnedNameOrder=false
+    @State private var paperPinnedSortPresented=false
     @State private var collectionFilterVisible = false
     @State private var collectionFilterText = ""
     @FocusState private var collectionFilterFocused: Bool
@@ -488,14 +490,14 @@ struct ExpandedNotesPage: View {
                 paperParentInitialized=true;paperParentID=paperInitialFolderParent
             }
         }
-        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop();paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
+        .onDisappear{pageActive=false;paperPhotoToken=nil;paperSpeech.stop();paperSearchNativeFocused=false;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()}
         .onChange(of:paperScenePhase){phase in if phase == .background{paperSpeech.stop()}}
         .onChange(of:searchFocused){focused in if focused{paperSpeech.stop()}}
         .onChange(of: destination) { _ in
             category=0;order=0;grid=false;collectionFilterVisible=false;collectionFilterText=""
-            paperFavoritesEditing=false;paperPinnedNameOrder=false
+            paperFavoritesEditing=false;paperPinnedNameOrder=false;paperPinnedSortPresented=false
             paperArchiveFolderFilter = .all
-            searchFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()
+            searchFocused=false;paperSearchNativeFocused=false;collectionFilterFocused=false;createField=nil;paperOrganizerFocus=nil;paperOrganizerNativeFocus=nil;paperOrganizerCommitToken=nil;paperOrganizerFormOwner=UUID()
         }
         .onChange(of: sheet) { _ in sheetError = "" }
         .sheet(isPresented:$paperTagPicker){paperTagPickerSheet}
@@ -935,8 +937,8 @@ struct ExpandedNotesPage: View {
         return GeometryReader{viewport in
             let compact=viewport.size.height<790 && !ampleText
             VStack(spacing:0){
-                paperHeader("Search",back:{paperSpeech.stop();searchFocused=false;onBack()},trailing:"Done",action:{
-                    paperSpeech.stop();searchFocused=false
+                paperHeader("Search",back:{paperSpeech.stop();paperSearchNativeFocused=false;onBack()},trailing:"Done",action:{
+                    paperSpeech.stop();paperSearchNativeFocused=false
                     if !q.isEmpty{rememberThenOpen(q,onBack)}else{onBack()}
                 },routeID:"expanded-search")
                 ScrollView{
@@ -959,7 +961,7 @@ struct ExpandedNotesPage: View {
                         else{paperSearchDiscover(p,compact:compact)}
                     }.padding(.horizontal,22).padding(.bottom,10).frame(maxWidth:560).frame(maxWidth:.infinity)
                 }.scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
-                PaperNavigationRail(p:p,selected:"Notes",createPage:{paperSpeech.stop();searchFocused=false;onNavigate(.create)},
+                PaperNavigationRail(p:p,selected:"Notes",createPage:{paperSpeech.stop();paperSearchNativeFocused=false;onNavigate(.create)},
                     notes:{paperSpeech.stop();onRoot("Notes")},folders:{paperSpeech.stop();onRoot("Folders")},
                     tags:{paperSpeech.stop();onRoot("Tags")},more:{paperSpeech.stop();onRoot("More")},
                     newNote:{paperSpeech.stop();onNew(nil)},checklist:{paperSpeech.stop();onCreateChecklist()},scan:{paperSpeech.stop();onCreateScan()},draw:{paperSpeech.stop();onCreateDrawing()})
@@ -969,12 +971,15 @@ struct ExpandedNotesPage: View {
     private func paperSearchBox(_ p:GrapseePaperPalette)->some View{
         HStack(spacing:12){
             GrapseePaperIcon(name:"Search",size:20,color:p.secondary)
-            TextField("Search your notes",text:$query).font(GrapseePaperTypography.font(14))
-                .focused($searchFocused).submitLabel(.search).onSubmit{paperSpeech.stop();submitSearch()}
-                .accessibilityIdentifier("search-input")
+            NotesSingleLineField(text:$query,focused:$paperSearchNativeFocused,placeholder:"Search your notes",
+                font:GrapseePaperTypography.uiFont(14*typeMultiplier),ink:UIColor(p.text),
+                placeholderInk:UIColor(p.secondary),caretInk:UIColor(p.action),identifier:"search-input",
+                label:"Search your notes",returnKey:.search,animatesCaret:false,
+                onBegin:{paperSpeech.stop()},onSubmit:{paperSpeech.stop();submitSearch()})
+                .frame(minHeight:44)
             if query.isEmpty || paperSpeech.listening || paperSpeech.preparing{
                 Button{
-                    searchFocused=false
+                    paperSearchNativeFocused=false
                     if paperSpeech.listening || paperSpeech.preparing{paperSpeech.stop();if !query.isEmpty{submitSearch()}}
                     else{
                         paperSpeech.start{recognized,final in
@@ -1001,7 +1006,7 @@ struct ExpandedNotesPage: View {
             ScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:6){
                     ForEach(0..<4){index in
-                        Button{category=index;paperSearchType=nil;searchFocused=false}label:{
+                        Button{category=index;paperSearchType=nil;paperSearchNativeFocused=false}label:{
                             HStack(spacing:5){
                                 if index != 0{GrapseePaperIcon(name:["","FileText","Folder","Tag"][index],size:16,color:category==index ? p.action:p.secondary)}
                                 PaperCopy(value:["All","Notes","Folders","Tags"][index],size:12.4,bold:true,color:category==index ? p.action:p.secondary).lineLimit(1)
@@ -1037,7 +1042,8 @@ struct ExpandedNotesPage: View {
                 PaperCopy(value:"Recent searches",size:18,bold:true,color:p.text)
                 Spacer()
                 Button{run("Clearing search history…"){try await onClearSearch()}}label:{
-                    PaperCopy(value:"Clear",size:13,bold:true,color:p.action).frame(minHeight:44)
+                    PaperCopy(value:"Clear",size:13,bold:true,color:p.action)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }.disabled(book.recentSearches.isEmpty).accessibilityIdentifier("paper-search-clear-history")
             }.padding(.top,compact ? 8:14)
             if book.recentSearches.isEmpty{PaperCopy(value:"No recent searches",size:13,color:p.secondary).padding(.vertical,14)}
@@ -1059,7 +1065,7 @@ struct ExpandedNotesPage: View {
             }.padding(.top,compact ? 11:18).padding(.bottom,8)
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 1:2),spacing:compact ? 9:14){
                 ForEach(PaperSearchFileType.allCases){kind in
-                    Button{paperSearchType=kind;category=1;searchFocused=false}label:{
+                    Button{paperSearchType=kind;category=1;paperSearchNativeFocused=false}label:{
                         HStack(spacing:10){
                             GrapseePaperIcon(name:kind.icon,size:21,color:p.action)
                             PaperCopy(value:kind.title,size:14,bold:true,color:p.text).lineLimit(2)
@@ -1074,7 +1080,7 @@ struct ExpandedNotesPage: View {
                     HStack(spacing:7){ForEach(book.tags){tag in paperSearchTag(tag,p)}}
                 }.padding(.top,compact ? 12:20)
             }
-        }.accessibilityIdentifier("paper-search-discovery")
+        }.accessibilityElement(children:.contain).accessibilityIdentifier("paper-search-discovery")
     }
     private func paperSearchTag(_ tag:NoteTag,_ p:GrapseePaperPalette)->some View{
         Button{query=tag.name;paperSearchType=nil;category=0;submitSearch()}label:{
@@ -1149,7 +1155,7 @@ struct ExpandedNotesPage: View {
             if (category==2 && folders.isEmpty) || (category==3 && tags.isEmpty) || (category==4 && collections.isEmpty){
                 PaperCopy(value:"No matching results",size:13,color:p.secondary).padding(.vertical,22)
             }
-        }.padding(.top,compact ? 8:14).accessibilityIdentifier("paper-search-results")
+        }.padding(.top,compact ? 8:14).accessibilityElement(children:.contain).accessibilityIdentifier("paper-search-results")
     }
     private func paperSearchSnippet(_ note:Note,query:String,p:GrapseePaperPalette)->Text{
         let body=visibleNoteBody(note).split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
@@ -1423,7 +1429,9 @@ struct ExpandedNotesPage: View {
     private func paperOrganizerField(_ placeholder:String,glyph:String,value:Binding<String>,id:String,clear:Bool)->some View{
         HStack(spacing:9){
             GrapseePaperIcon(name:glyph,size:18,color:paperPalette.secondary)
-            if id=="paper-tag-name" || id=="paper-collection-name"{
+            let nameField=id=="paper-tag-name" || id=="paper-collection-name"
+            let provenSearchField=id=="paper-attachments-search" || id=="paper-archive-search"
+            if nameField || provenSearchField{
                 // A SwiftUI outer 44pt frame still exposes the intrinsic 20pt
                 // native text hit. Reuse the actual full-height text control.
                 let focused=Binding(get:{paperOrganizerNativeFocus==id},set:{active in
@@ -1432,7 +1440,7 @@ struct ExpandedNotesPage: View {
                 })
                 NotesSingleLineField(text:value,focused:focused,placeholder:placeholder,font:GrapseePaperTypography.uiFont(14*typeMultiplier),
                     ink:UIColor(paperPalette.text),placeholderInk:UIColor(paperPalette.secondary),caretInk:UIColor(paperPalette.action),
-                    identifier:id,label:placeholder,returnKey:.done,animatesCaret:false,acceptsInput:!pageMutationBusy && !paperOrganizerCommitPending,
+                    identifier:id,label:placeholder,returnKey:provenSearchField ? .search:.done,animatesCaret:false,acceptsInput:!pageMutationBusy && !paperOrganizerCommitPending,
                     onSubmit:dismissPaperOrganizerInput)
                     .frame(minHeight:44)
             }else{
@@ -1871,7 +1879,7 @@ struct ExpandedNotesPage: View {
             return (index,task.text,task.checked)
         }
     }
-    private func paperCollectionTaskRow(_ note:Note)->some View{
+    private func paperCollectionTaskRow(_ note:Note,compact:Bool)->some View{
         let tasks=paperTaskLines(note)
         let done=tasks.filter(\.checked).count
         let first=tasks.first{!$0.checked}
@@ -1880,7 +1888,7 @@ struct ExpandedNotesPage: View {
                 Button{onRead(note)}label:{
                     paperThumbnail(note,width:53,height:50)
                 }.accessibilityLabel("Open "+note.displayTitle).accessibilityIdentifier("paper-collection-art-"+note.id.uuidString)
-                VStack(alignment:.leading,spacing:3){
+                VStack(alignment:.leading,spacing:compact ? 2:3){
                     Button{onRead(note)}label:{
                         PaperCopy(value:note.displayTitle,size:15,bold:true,color:paperPalette.text)
                             .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
@@ -1901,9 +1909,9 @@ struct ExpandedNotesPage: View {
                         }.accessibilityLabel("Checklist progress").accessibilityValue("\(done) of \(tasks.count) complete")
                     }
                 }
-            }.padding(.vertical,4)
+            }.padding(.vertical,compact ? 1:4)
             paperOrganizingRule().padding(.leading,67)
-        }.frame(minHeight:121)
+        }.frame(minHeight:compact ? 112:121)
     }
     private func paperCollectionDetail(_ id:String)->some View{
         GeometryReader{viewport in
@@ -1944,7 +1952,7 @@ struct ExpandedNotesPage: View {
                         PaperCopy(value:"\(all.count) notes"+(tasks>0 ? " · \(tasks) tasks left":""),size:13,color:paperPalette.secondary)
                     }
                     Spacer()
-                }.padding(.vertical,25)
+                }.padding(.vertical,compact ? 21:25)
                 HStack(spacing:8){
                     GrapseePaperIcon(name:"ListFilter",size:18,color:paperPalette.secondary)
                     PaperCopy(value:paperCollectionSummary(collection),size:13.5,color:paperPalette.secondary).lineLimit(2)
@@ -1955,7 +1963,7 @@ struct ExpandedNotesPage: View {
                         }.accessibilityIdentifier("paper-collection-edit")
                     }
                 }
-                paperOrganizingRule().padding(.top,10).padding(.bottom,15)
+                paperOrganizingRule().padding(.top,compact ? 8:10).padding(.bottom,compact ? 9:15)
             }
             paperSortBar()
             if collectionFilterVisible{
@@ -1968,7 +1976,7 @@ struct ExpandedNotesPage: View {
             }else{
                 LazyVStack(spacing:0){
                     ForEach(visible){note in
-                        if tag==nil && !paperTaskLines(note).isEmpty{paperCollectionTaskRow(note)}
+                        if tag==nil && !paperTaskLines(note).isEmpty{paperCollectionTaskRow(note,compact:compact)}
                         else{paperOrganizedNoteRow(note,rowHeight:tagRowHeight)}
                     }
                 }
@@ -1981,19 +1989,42 @@ struct ExpandedNotesPage: View {
             GrapseePaperIcon(name:"Pin",size:20,color:paperPalette.action)
             PaperCopy(value:"Pinned",size:18,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader)
             Spacer()
-            Menu{
-                Button{paperPinnedNameOrder=false}label:{
-                    if paperPinnedNameOrder{Text("Last edited")}else{Label("Last edited",systemImage:"checkmark")}
-                }.accessibilityIdentifier("paper-pinned-sort-edited")
-                Button{paperPinnedNameOrder=true}label:{
-                    if paperPinnedNameOrder{Label("Name",systemImage:"checkmark")}else{Text("Name")}
-                }.accessibilityIdentifier("paper-pinned-sort-name")
-            }label:{
+            Button{paperPinnedSortPresented=true}label:{
                 GrapseePaperIcon(name:"ArrowDownWideNarrow",size:19,color:paperPalette.secondary)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityIdentifier("paper-pinned-sort").accessibilityLabel("Sort pinned notes")
                 .accessibilityValue(paperPinnedNameOrder ? "Name":"Last edited").padding(.trailing,-12)
+                .popover(isPresented:$paperPinnedSortPresented,attachmentAnchor:.rect(.bounds),arrowEdge:.top){
+                    if #available(iOS 16.4, *){
+                        paperPinnedSortChoices.presentationCompactAdaptation(.popover)
+                    }else{
+                        paperPinnedSortChoices.presentationDetents([.medium])
+                    }
+                }
         }.frame(minHeight:44)
+    }
+    private var paperPinnedSortChoices:some View{
+        VStack(spacing:0){
+            paperPinnedSortChoice("Last edited",id:"paper-pinned-sort-edited",nameOrder:false)
+            paperOrganizingRule()
+            paperPinnedSortChoice("Name",id:"paper-pinned-sort-name",nameOrder:true)
+        }.padding(.horizontal,14).padding(.vertical,5).frame(minWidth:180)
+            .foregroundStyle(paperPalette.text).background(paperPalette.surface)
+            .buttonStyle(.plain)
+    }
+    private func paperPinnedSortChoice(_ title:String,id:String,nameOrder:Bool)->some View{
+        Button{
+            paperPinnedNameOrder=nameOrder;paperPinnedSortPresented=false
+        }label:{
+            HStack{
+                PaperCopy(value:title,size:15,color:paperPalette.text)
+                Spacer()
+                if paperPinnedNameOrder==nameOrder{
+                    GrapseePaperIcon(name:"Check",size:17,color:paperPalette.action).accessibilityHidden(true)
+                }
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityIdentifier(id)
+            .accessibilityAddTraits(paperPinnedNameOrder==nameOrder ? .isSelected:[])
     }
     @ViewBuilder private func paperPinnedOptions(_ note:Note)->some View{
         Button("Edit note"){onOpen(note)}
@@ -2849,7 +2880,7 @@ struct ExpandedNotesPage: View {
     private func paperArchiveFilterOption(_ title:String,value:PaperArchiveFolderFilter,id:String)->some View{
         Button{
             guard value != paperArchiveFolderFilter else{return}
-            paperOrganizerFocus=nil;paperArchiveFolderFilter=value
+            dismissPaperOrganizerInput();paperArchiveFolderFilter=value
             // An explicitly changed scope must not keep hidden notes selected
             // for accidental bulk restore/trash. No note data changes here.
             if paperMultiSelect{paperSelectedNotes=[]}
@@ -3183,6 +3214,7 @@ struct ExpandedNotesPage: View {
             }
             paperOrganizingRail("Notes")
         }.background(paperPalette.background.ignoresSafeArea())
+            .accessibilityElement(children:.contain).accessibilityIdentifier(pageIdentifier)
     }
     @ViewBuilder private func paperReminderPage(_ id:UUID)->some View{
         if let note=book.notes.first(where:{$0.id==id}){
@@ -3577,7 +3609,7 @@ struct ExpandedNotesPage: View {
         }
     }
     private func submitSearch() {
-        searchFocused = false
+        searchFocused = false;paperSearchNativeFocused=false
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {run("Saving search…"){try await onRememberSearch(trimmed)}}
     }
@@ -5214,9 +5246,21 @@ private struct PaperSharePage:View{
                         }.disabled(busy || bundle != nil).accessibilityIdentifier("paper-share-format-"+value.extensionName).accessibilityAddTraits(value==format ? .isSelected:[])
                     }
                     Rectangle().fill(p.divider).frame(height:0.7).padding(.top,8)
-                    Toggle(isOn:Binding(get:{note.hideCover != true && includeCover},set:{if note.hideCover != true{includeCover=$0}})){
-                        HStack(spacing:10){GrapseePaperIcon(name:"BookImage",size:20,color:p.text);PaperCopy(value:"Include cover",size:14.8,color:p.text)}
-                    }.tint(p.primaryFill).disabled(busy || bundle != nil || note.hideCover==true).frame(minHeight:54).accessibilityIdentifier("paper-share-include-cover")
+                    Button{
+                        guard note.hideCover != true else{return}
+                        includeCover.toggle()
+                    }label:{
+                        HStack(spacing:10){
+                            GrapseePaperIcon(name:"BookImage",size:20,color:p.text)
+                            PaperCopy(value:"Include cover",size:14.8,color:p.text)
+                            Spacer()
+                            Toggle("Include cover",isOn:Binding(get:{note.hideCover != true && includeCover},set:{_ in}))
+                                .labelsHidden().tint(p.primaryFill).allowsHitTesting(false).accessibilityHidden(true)
+                        }.frame(maxWidth:.infinity,minHeight:54,alignment:.leading).contentShape(Rectangle())
+                    }.disabled(busy || bundle != nil || note.hideCover==true)
+                        .accessibilityLabel("Include cover").accessibilityValue(note.hideCover != true && includeCover ? "1":"0")
+                        .accessibilityAddTraits(note.hideCover != true && includeCover ? .isSelected:[])
+                        .accessibilityIdentifier("paper-share-include-cover")
                     if note.hideCover==true{PaperCopy(value:"This note has no cover.",size:12,color:p.secondary)}
                     else if includeCover && (format == .markdown || format == .text){
                         PaperCopy(value:"The cover is shared as a separate image alongside the text file.",size:12,color:p.secondary)

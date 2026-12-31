@@ -1112,6 +1112,7 @@ struct NotesFoldersView: View {
     @AppStorage("grapsee.paper.defaultGrid") private var paperDefaultGrid=false
     @State private var paperFolderTrail:[String]=[]
     @State private var paperVisibleNote:UUID?
+    @State private var paperFolderHeadingVisible=true
     @State private var paperRenameFolder:NoteFolder?
     @State private var paperRenameName=""
     @State private var paperFolderFeedback:String?
@@ -1132,7 +1133,7 @@ struct NotesFoldersView: View {
         if search {folderSearchFocused=false;query="";search=false}
         else if options {options=false}
         else if active != nil {
-            if paper,let previous=paperFolderTrail.popLast(){active=previous;query="";search=false;paperVisibleNote=nil}
+            if paper,let previous=paperFolderTrail.popLast(){active=previous;query="";search=false;paperVisibleNote=nil;paperFolderHeadingVisible=true}
             else if detailBackToCaller {goHome()}
             else {active=nil;query="";search=false;detailSorted=false}
         }
@@ -1512,6 +1513,10 @@ private struct PaperFolderScrollFrames:PreferenceKey{
     static var defaultValue:[UUID:CGRect]=[:]
     static func reduce(value:inout [UUID:CGRect],nextValue:()->[UUID:CGRect]){value.merge(nextValue()){_,new in new}}
 }
+private struct PaperFolderHeadingFrame:PreferenceKey{
+    static var defaultValue:CGRect?=nil
+    static func reduce(value:inout CGRect?,nextValue:()->CGRect?){if let next=nextValue(){value=next}}
+}
 struct PaperCopy: View {
     let value:String
     let size:CGFloat
@@ -1691,8 +1696,10 @@ struct PaperReminderCenter:View{
                         HStack{
                             PaperCopy(value:"Today",size:18,bold:true,color:p.text)
                             Spacer()
-                            Button("Mark all read"){acknowledgeAll()}.font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action).frame(minHeight:44)
-                                .disabled(workingID != nil || !rows.contains(where:{ $0.hasUnread }))
+                            Button{acknowledgeAll()}label:{
+                                PaperCopy(value:"Mark all read",size:13,bold:true,color:p.action)
+                                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                            }.disabled(workingID != nil || !rows.contains(where:{ $0.hasUnread }))
                                 .accessibilityIdentifier("paper-notifications-mark-all")
                         }
                         ForEach(rows.filter{Calendar.current.isDateInToday(PaperReminderPresentation.eventDate($0))}){reminderRow($0)}
@@ -2296,7 +2303,7 @@ extension NotesFoldersView {
     private func paperOpenFolder(_ folder:NoteFolder){
         if let active,active != folder.id{paperFolderTrail.append(active)}
         else if active==nil{paperFolderTrail=[]}
-        folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false;paperFolderGrid=paperDefaultGrid;paperVisibleNote=nil
+        folderSearchFocused=false;active=folder.id;query="";search=false;options=false;detailSorted=false;paperFolderGrid=paperDefaultGrid;paperVisibleNote=nil;paperFolderHeadingVisible=true
     }
     private func paperFolderNotes(_ folder:NoteFolder)->[Note]{
         let term=Data(query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased().precomposedStringWithCanonicalMapping.utf8)
@@ -2342,9 +2349,13 @@ extension NotesFoldersView {
                                 PaperFolderArtwork(folder:folder,dark:paperDark).frame(width:91,height:79)
                                 VStack(alignment:.leading,spacing:8){
                                     PaperCopy(value:folder.name,size:28,bold:true,color:p.text).accessibilityIdentifier("folder-page-title")
+                                        .background(GeometryReader{g in
+                                            Color.clear.preference(key:PaperFolderHeadingFrame.self,value:g.frame(in:.named("paper-folder-scroll")))
+                                        })
                                     PaperCopy(value:"\(count) "+(count==1 ? "note":"notes"),size:13,color:p.secondary)
                                 };Spacer(minLength:0)
                             }.padding(.top,compact ? 8:16).padding(.bottom,compact ? 14:24)
+                                .id("paper-folder-heading")
                             if search{
                                 HStack(spacing:8){
                                     GrapseePaperIcon(name:"Search",size:18,color:p.secondary)
@@ -2368,12 +2379,24 @@ extension NotesFoldersView {
                                     .accessibilityIdentifier("paper-folder-note-sort")
                                 Spacer()
                                 paperFolderViewButton("LayoutGrid","Grid view",selected:paperFolderGrid){
-                                    let anchor=paperVisibleNote;paperFolderGrid=true
-                                    if let anchor{DispatchQueue.main.async{proxy.scrollTo(anchor,anchor:.top)}}
+                                    guard !paperFolderGrid else{return}
+                                    let heading=paperFolderHeadingVisible,anchor=paperVisibleNote
+                                    paperFolderGrid=true
+                                    DispatchQueue.main.async{
+                                        guard active==folder.id,paperFolderGrid else{return}
+                                        if heading{proxy.scrollTo("paper-folder-heading",anchor:.top)}
+                                        else if let anchor{proxy.scrollTo(anchor,anchor:.top)}
+                                    }
                                 }
                                 paperFolderViewButton("List","List view",selected:!paperFolderGrid){
-                                    let anchor=paperVisibleNote;paperFolderGrid=false
-                                    if let anchor{DispatchQueue.main.async{proxy.scrollTo(anchor,anchor:.top)}}
+                                    guard paperFolderGrid else{return}
+                                    let heading=paperFolderHeadingVisible,anchor=paperVisibleNote
+                                    paperFolderGrid=false
+                                    DispatchQueue.main.async{
+                                        guard active==folder.id,!paperFolderGrid else{return}
+                                        if heading{proxy.scrollTo("paper-folder-heading",anchor:.top)}
+                                        else if let anchor{proxy.scrollTo(anchor,anchor:.top)}
+                                    }
                                 }
                             }.padding(.top,compact ? 3:6)
                             if !children.isEmpty{
@@ -2392,9 +2415,13 @@ extension NotesFoldersView {
                                 PaperCopy(value:query.isEmpty ? "No notes in this folder yet.":"No matching notes.",size:14,color:p.secondary)
                                     .padding(.vertical,32)
                             }else if paperFolderGrid{
-                                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:20),count:ampleText ? 1:2),spacing:compact ? 14:22){
+                                let columnCount=ampleText ? 1:2
+                                // Match the actual grid proposal, including both real insets.
+                                // A wide source image must never dictate the card hit width.
+                                let columnWidth=max(44,(min(viewport.size.width,560)-52-CGFloat(columnCount-1)*20)/CGFloat(columnCount))
+                                LazyVGrid(columns:Array(repeating:GridItem(.fixed(columnWidth),spacing:20),count:columnCount),alignment:.leading,spacing:compact ? 14:22){
                                     ForEach(rows){note in
-                                        paperFolderGridCell(note,p).id(note.id)
+                                        paperFolderGridCell(note,p,width:columnWidth).id(note.id)
                                             .background(GeometryReader{g in Color.clear.preference(key:PaperFolderScrollFrames.self,value:[note.id:g.frame(in:.named("paper-folder-scroll"))])})
                                     }
                                 }.padding(.top,7).padding(.horizontal,4)
@@ -2409,6 +2436,9 @@ extension NotesFoldersView {
                         }.padding(.horizontal,22).padding(.bottom,12).frame(maxWidth:560).frame(maxWidth:.infinity)
                     }.coordinateSpace(name:"paper-folder-scroll").scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
                         .accessibilityIdentifier(paperFolderGrid ? "paper-folder-grid":"paper-folder-list")
+                        .onPreferenceChange(PaperFolderHeadingFrame.self){frame in
+                            paperFolderHeadingVisible=frame.map{$0.minY >= -0.5 && $0.maxY <= viewport.size.height-90} ?? false
+                        }
                         .onPreferenceChange(PaperFolderScrollFrames.self){frames in
                             if let first=frames.filter({$0.value.maxY>0 && $0.value.minY<viewport.size.height-90}).min(by:{$0.value.minY<$1.value.minY})?.key{
                                 if paperVisibleNote != first{paperVisibleNote=first}
@@ -2481,11 +2511,12 @@ extension NotesFoldersView {
             Rectangle().fill(p.divider).frame(height:0.7).padding(.leading,69)
         }
     }
-    private func paperFolderGridCell(_ note:Note,_ p:GrapseePaperPalette)->some View{
+    private func paperFolderGridCell(_ note:Note,_ p:GrapseePaperPalette,width:CGFloat)->some View{
         VStack(alignment:.leading,spacing:2){
             Button{open(note)}label:{
-                PaperNoteArtwork(note:note,dark:paperDark).frame(maxWidth:.infinity)
-                    .aspectRatio(160.0/177.0,contentMode:.fit).clipped().clipShape(RoundedRectangle(cornerRadius:11))
+                PaperNoteArtwork(note:note,dark:paperDark)
+                    .frame(width:width,height:width*177.0/160.0).clipped().clipShape(RoundedRectangle(cornerRadius:11))
+                    .contentShape(Rectangle())
                     .overlay(alignment:.leading){Rectangle().fill(Color.black.opacity(0.14)).frame(width:2).padding(.leading,11)}
             }.accessibilityLabel(note.displayTitle).accessibilityIdentifier("paper-folder-note-"+note.id.uuidString)
             PaperRibbon().fill(p.action.opacity(0.65)).frame(width:10,height:12).padding(.leading,10)
@@ -2498,7 +2529,7 @@ extension NotesFoldersView {
                 }
                 paperFolderNoteMenu(note,p)
             }
-        }
+        }.frame(width:width,alignment:.leading)
     }
     private func paperFolderCell(_ folder:NoteFolder,_ p:GrapseePaperPalette,artHeight:CGFloat)->some View{
         let folderCount=notes.filter{$0.folderId==folder.id && !$0.archived}.count

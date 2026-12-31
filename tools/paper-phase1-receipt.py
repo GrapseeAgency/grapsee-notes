@@ -6,6 +6,8 @@ it does not prove reference-frame visual fidelity. Reference PNGs are not
 needed or embedded in the CI runner.
 """
 import argparse, hashlib, json, os, pathlib, shutil, struct, sys
+from paper_iphone_attachment_name import exact_iphone_attachment_name
+from paper_iphone_capture_orientation import native_landscape_dimensions
 SCREENS = {
     "01": "01-Notes-Home",
     "02": "02-Folders-Library",
@@ -37,8 +39,7 @@ def source(root, platform, theme, screen):
     def get(name, ext):
         matches=[a for a in attachments
                  if a.get("exportedFileName","").endswith(ext)
-                 and (a.get("suggestedHumanReadableName","")==name
-                      or a.get("suggestedHumanReadableName","").startswith(name+"_"))]
+                 and exact_iphone_attachment_name(a.get("suggestedHumanReadableName",""),name,ext)]
         if len(matches)!=1:
             raise ValueError(f"{theme}, {name}: {len(matches)} exact named attachments")
         file=pathlib.Path(matches[0]["exportedFileName"])
@@ -59,7 +60,8 @@ def preserve_iphone_diagnostics(root, theme):
         for attachment in group.get("attachments", []):
             name=attachment.get("suggestedHumanReadableName","")
             allowed=any(
-                name==prefix or name.startswith(prefix+"_") or name.startswith(prefix+".")
+                name==prefix or name.startswith(prefix+"_") or name.startswith(prefix+".") or
+                exact_iphone_attachment_name(name,prefix,pathlib.Path(attachment["exportedFileName"]).suffix)
                 for screen in SCREENS for prefix in (
                     "diagnostic-paper-"+screen+"-route",
                     "diagnostic-paper-"+screen+"-route-hierarchy")
@@ -115,7 +117,11 @@ def main():
             receipt["rows"].append(row)
             try:
                 png,hierarchy=source(root,a.platform,theme,screen)
-                w,h=dimensions(png)
+                actual_orientation={}
+                if a.platform=="iphone" and screen=="11.06":
+                    w,h,actual_orientation=native_landscape_dimensions(png,hierarchy)
+                else:
+                    w,h=dimensions(png)
                 expected=(1980,891) if screen=="11.06" else (891,1980)
                 if ((w>h)!=(screen=="11.06")) or not hierarchy.is_file() or not hierarchy.stat().st_size:
                     raise ValueError("Wrong orientation or missing hierarchy")
@@ -133,7 +139,7 @@ def main():
                            width=w,height=h,referenceSize=list(expected),
                            exactFrameDimensions=(w,h)==expected,
                            hierarchy=str(dst_h.relative_to(root)),hierarchySHA256=sha(dst_h),
-                           testLogSHA256=sha(log) if log.is_file() else None)
+                           testLogSHA256=sha(log) if log.is_file() else None,**actual_orientation)
             except (OSError,ValueError,KeyError,TypeError) as e:
                 row["reason"]=str(e)
             if row["status"]!="CAPTURED" or not passed: all_ok=False

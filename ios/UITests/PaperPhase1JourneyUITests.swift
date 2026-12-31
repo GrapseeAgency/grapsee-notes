@@ -146,6 +146,60 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         if selected.frame.width<43.99 || selected.frame.height<43.99{return "Real selected Layers control below 44pt"}
         return nil
     }
+    private struct ActualAXNode {
+        let element:any XCUIElementSnapshot
+        let path:[Int]
+    }
+    private func actualAXNodes(_ root:any XCUIElementSnapshot,path:[Int]=[])->[ActualAXNode]{
+        [ActualAXNode(element:root,path:path)]+root.children.enumerated().flatMap{index,child in
+            actualAXNodes(child,path:path+[index])
+        }
+    }
+    private func isUnder(_ node:ActualAXNode,_ owner:ActualAXNode)->Bool{
+        node.path.count>owner.path.count && Array(node.path.prefix(owner.path.count))==owner.path
+    }
+    // The genuine iOS blank editor is a later sibling native sheet, while
+    // the scaled underlying Home can retain inaccessible AX markers.
+    private func activeBlankEditorOwner(_ app:XCUIApplication)->Bool{
+        guard let root=try? app.snapshot() else{return false}
+        let nodes=actualAXNodes(root)
+        let buttons=["editor-save","editor-cancel","editor-folder","editor-direct-artwork","editor-tags",
+                     "editor-commands","editor-checklist","editor-attach","editor-image","editor-scan","editor-voice"]
+        let fields=["note-title","note-body"]
+        var required=[ActualAXNode]()
+        for id in buttons+fields{
+            let matches=nodes.filter{$0.element.identifier==id}
+            guard matches.count==1,let item=matches.first else{return false}
+            let expected:XCUIElement.ElementType=id=="note-title" ? .textField:id=="note-body" ? .textView:.button
+            guard item.element.elementType==expected,item.element.frame.width>=43.99,item.element.frame.height>=43.99 else{return false}
+            required.append(item)
+        }
+        let appFrame=app.frame
+        let owners=nodes.filter{candidate in
+            let f=candidate.element.frame
+            return candidate.element.elementType == .other && f.width>=appFrame.width-1 &&
+                abs(f.minX-appFrame.minX)<=1 && abs(f.maxY-appFrame.maxY)<=1 &&
+                f.minY>=appFrame.minY && f.height>=appFrame.height*0.65 &&
+                required.allSatisfy{isUnder($0,candidate)&&f.insetBy(dx:-0.5,dy:-0.5).contains($0.element.frame)}
+        }.sorted{$0.path.count>$1.path.count}
+        guard let owner=owners.first else{return false}
+        let home=nodes.filter{$0.element.identifier=="new-note"}
+        guard home.count<=1 else{return false}
+        if let old=home.first{
+            // Establish genuine earlier sibling ordering and complete physical
+            // coverage, not merely a hidden-looking screenshot.
+            let common=zip(old.path,owner.path).prefix{$0.0==$0.1}.count
+            guard common<old.path.count,common<owner.path.count,old.path[common]<owner.path[common],
+                  owner.element.frame.insetBy(dx:-0.5,dy:-0.5).contains(old.element.frame),
+                  !el(app,"new-note").isHittable else{return false}
+        }
+        // Independently assert real current sheet native hit actions; keep
+        // all original blank/editor full frame/keyboard predicates below.
+        return ["editor-save","editor-cancel","editor-folder","note-title","editor-commands","editor-voice"].allSatisfy{
+            let item=el(app,$0)
+            return item.exists && item.isHittable && item.isEnabled
+        }
+    }
     /// Check the exact live native route and fixture immediately around the
     /// screenshot, not only an earlier successful navigation assertion.
     /// This prevents crediting a stale previous route or loading screen.
@@ -163,7 +217,11 @@ final class PaperPhase1JourneyUITests:XCTestCase {
         default:return "Unknown screen"
         }
         guard el(app,expected).exists else{return "Missing unique route "+expected}
+        // Only the proven blank editor's actual modal may cover Home's
+        // own still-existing marker. All other routes retain strict absence.
+        if screen=="09" && !activeBlankEditorOwner(app){return "Actual foreground blank editor owner or occluded background not proved"}
         for other in all where other != expected {
+            if screen=="09" && other=="new-note"{continue}
             if el(app,other).exists{return "Other route marker still visible: "+other}
         }
         switch screen {
@@ -242,9 +300,20 @@ final class PaperPhase1JourneyUITests:XCTestCase {
                 png=next
                 diagnostics.append("Two full native static-route frames matched")
             }
-            guard let raw=nativeImage(png),(raw.width>raw.height)==(screen=="11.06") else{
-                diagnostics.append("Actual PNG rotation mismatch");continue
+            guard let decodedNativeImage=UIImage(data:png),let raw=decodedNativeImage.cgImage else{
+                diagnostics.append("Actual PNG decode failed");continue
             }
+            let turned=decodedNativeImage.imageOrientation == .left || decodedNativeImage.imageOrientation == .right
+            guard decodedNativeImage.imageOrientation == .up || turned else{
+                diagnostics.append("Unsupported native PNG mirrored orientation");continue
+            }
+            let displayedWidth=turned ? raw.height:raw.width
+            let displayedHeight=turned ? raw.width:raw.height
+            guard (displayedWidth>displayedHeight)==(screen=="11.06"),
+                  (decodedNativeImage.size.width>decodedNativeImage.size.height)==(screen=="11.06") else{
+                diagnostics.append("Actual displayed PNG rotation mismatch");continue
+            }
+            diagnostics.append("Native PNG encoded \(raw.width)x\(raw.height), UIImage orientation \(decodedNativeImage.imageOrientation.rawValue), displayed \(displayedWidth)x\(displayedHeight)")
             if let issue=captureState(app,screen){diagnostics.append(issue);continue}
             // The exact XCUIScreen PNG bytes, not an app-element crop.
             let image=XCTAttachment(data:png,uniformTypeIdentifier:"public.png")
@@ -603,7 +672,7 @@ final class PaperPhase1JourneyUITests:XCTestCase {
             XCTAssertTrue(el(app,"folder-page-title").exists)
             XCTAssertTrue(el(app,"folders-tab").isSelected)
         }
-        func createFolder(_ name:String,_ cover:Int,_ description:String,paper:Bool){
+        func createFolder(_ name:String,_ cover:Int,_ description:String,paper:Bool)throws{
             if paper{target(app,"paper-folder-create");tap(app,"paper-folder-create")}
             else{let control=app.buttons["Create folder"];XCTAssertTrue(control.waitForExistence(timeout:15));control.tap()}
             let nameField=el(app,"create-folder-name")
@@ -672,8 +741,37 @@ final class PaperPhase1JourneyUITests:XCTestCase {
                 waitNativeValue(nameField,name)
             }
             target(app,"save-folder");tap(app,"save-folder")
-            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(
-                predicate:NSPredicate(format:"exists == false"),object:nameField)],timeout:25),.completed)
+            let savedLabel="Folder "+name+", 0 notes"
+            // The earlier failure was repeated serial AX absence checks
+            // although the actual saved row was already on Folders. Observe
+            // one exact foreground snapshot with the actual old form absent.
+            func returnedFolderOwner()->Bool{
+                guard app.state == .runningForeground,let root=try? app.snapshot() else{return false}
+                let nodes=actualAXNodes(root)
+                let titles=nodes.filter{$0.element.identifier=="folder-page-title" && $0.element.label=="Folders"}
+                let tabs=nodes.filter{$0.element.elementType == .button && $0.element.isSelected &&
+                    (paper ? $0.element.identifier=="folders-tab":$0.element.label=="Folders")}
+                guard titles.count==1,tabs.count==1,
+                      nodes.allSatisfy({!["create-folder-name","save-folder","expanded-folder-covers"].contains($0.element.identifier)}) else{return false}
+                let rows=nodes.filter{$0.element.elementType == .button && $0.element.label==savedLabel}
+                // Paper can lazily materialize a new bottom card only after
+                // actual scroll; the same exact card is then mandatory below.
+                if paper{return rows.count<=1}
+                guard rows.count==1,let row=rows.first else{return false}
+                return nodes.contains{candidate in candidate.element.elementType == .scrollView &&
+                    isUnder(row,candidate) && candidate.element.frame.insetBy(dx:-0.5,dy:-0.5).contains(row.element.frame)}
+            }
+            let settled=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in returnedFolderOwner()}),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[settled],timeout:35),.completed,"Actual saved Folders route and no old form")
+            let matches=app.buttons.matching(NSPredicate(format:"label == %@",savedLabel))
+            let card=matches.firstMatch
+            if paper{_ = try revealPaperFolder(card)}
+            else{XCTAssertTrue(card.waitForExistence(timeout:15));reveal(app,card)}
+            XCTAssertEqual(matches.count,1)
+            XCTAssertTrue(frameFullyVisible(card,in:app.frame) && card.isEnabled)
+            XCTAssertGreaterThanOrEqual(card.frame.width,43.99)
+            XCTAssertGreaterThanOrEqual(card.frame.height,43.99)
+            XCTAssertTrue(returnedFolderOwner())
         }
         struct ArtSamples{
             let width:Int,height:Int,rgba:[UInt8]
@@ -749,14 +847,14 @@ final class PaperPhase1JourneyUITests:XCTestCase {
             reports.append("Actual matched-swatch/icon cover vs no-cover: \(differences)/289 independent interior samples differ")
         }
         launch("legacy")
-        createFolder("Copper research",-1,"Legacy selection without cover",paper:false)
+        try createFolder("Copper research",-1,"Legacy selection without cover",paper:false)
         XCTAssertTrue(app.buttons["Folder Copper research, 0 notes"].waitForExistence(timeout:20))
         app.terminate()
         launch("paper");waitPaperCount(7)
         let migrated=try actualCard("Copper research",cover:false)
         // Normal unchanged built-in must remain genuine supplied stationery.
         let defaultWork=el(app,"paper-folder-work");_ = try revealPaperFolder(defaultWork);waitNativeValue(defaultWork,"Illustrated stationery")
-        createFolder("Copper design",1,"Paper selection with cover",paper:true)
+        try createFolder("Copper design",1,"Paper selection with cover",paper:true)
         waitPaperCount(8)
         let covered=try actualCard("Copper design",cover:true)
         XCTAssertNotEqual(migrated.0,covered.0)

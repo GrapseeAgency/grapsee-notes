@@ -150,6 +150,9 @@ struct AdvancedDrawingWorkspace: View {
         .environment(\.advancedPaperLayerOverlay,paperWorkspace)
         .environment(\.paperPreviewExitGate,paperWorkspace ? previewExitGate:nil)
         .buttonStyle(AdvancedPress())
+        // The route is a real accessible container. Preserve the native
+        // identities of its Back, Save, inspector and canvas descendants.
+        .accessibilityElement(children:.contain)
         .accessibilityIdentifier("advanced-workspace-" + page.rawValue)
         .confirmationDialog(previewExitGate.title,isPresented:$previewExitGate.presented,titleVisibility:.visible){
             if previewExitGate.canDiscard{

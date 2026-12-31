@@ -2,6 +2,8 @@
 """Collect untouched native per-batch capture bytes; no visual parity claim."""
 import argparse,hashlib,json,pathlib,shutil,struct,sys,importlib.util
 from paper_iphone_native_status import native_iphone_pass
+from paper_iphone_attachment_name import exact_iphone_attachment_name
+from paper_iphone_capture_orientation import native_landscape_dimensions
 THEMES=("Light","Dark")
 BASELINE="0f8d87d446d63b9dc667a1a6edf11a5a48e9c28a"
 
@@ -20,8 +22,7 @@ def manifest_attachments(folder):
 def exact_attachment(folder,name,ext):
     candidates=[x for x in manifest_attachments(folder)
                 if x.get("exportedFileName","").endswith(ext)
-                and (x.get("suggestedHumanReadableName","")==name or
-                     x.get("suggestedHumanReadableName","").startswith(name+"_"))]
+                and exact_iphone_attachment_name(x.get("suggestedHumanReadableName",""),name,ext)]
     if len(candidates)!=1:raise ValueError(f"{name}: {len(candidates)} genuine named attachments")
     f=pathlib.Path(candidates[0]["exportedFileName"])
     if f.name!=str(f):raise ValueError("Unexpected attachment path")
@@ -365,7 +366,12 @@ def main():
                          referenceSHA256=ref["lightAndDark"][theme]["sha256"])
                 receipt["rows"].append(row)
                 try:
-                    img,h=raw_capture(folder,a.platform,screen);w,height=dimensions(img)
+                    img,h=raw_capture(folder,a.platform,screen)
+                    actual_orientation={}
+                    if a.platform=="iphone" and ref["orientation"]=="landscape":
+                        w,height,actual_orientation=native_landscape_dimensions(img,h)
+                    else:
+                        w,height=dimensions(img)
                     orientation_ok=(w>height)==(ref["orientation"]=="landscape")
                     if not orientation_ok or not h.is_file() or not h.stat().st_size:raise ValueError("Wrong orientation or no actual hierarchy")
                     dest=root/"captures"/theme/pathlib.Path(ref["lightAndDark"][theme]["reference"]).name
@@ -373,7 +379,7 @@ def main():
                     row.update(status="CAPTURED",width=w,height=height,referenceSize=ref["referenceDimensions"],
                                exactFrameDimensions=[w,height]==ref["referenceDimensions"],capture=str(dest.relative_to(root)),
                                sha256=sha(dest),hierarchy=str(dest.with_suffix(".txt").relative_to(root)),hierarchySHA256=sha(dest.with_suffix(".txt")),
-                               original=str(img.relative_to(root)),testLogSHA256=result["testLogSHA256"])
+                               original=str(img.relative_to(root)),testLogSHA256=result["testLogSHA256"],**actual_orientation)
                 except (OSError,ValueError,KeyError,TypeError) as e:row["reason"]=str(e)
             if a.scope=="D":
                 for row in receipt["rows"]:

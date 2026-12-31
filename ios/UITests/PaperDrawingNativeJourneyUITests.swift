@@ -15,6 +15,48 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         return (canvasScenes.contains(scene) ? "advanced-canvas-":"paper-advanced-")+action
     }
 
+    // The original XCUIScreenshot may encode a portrait CGImage with
+    // native UIImage .left/.right orientation while AX is landscape.
+    // Map display coordinates back to that exact raster. No canonical image
+    // transformation or resampling; only independent diagnostic samples.
+    private struct NativeLandscapeRaster{
+        let image:CGImage
+        let orientation:UIImage.Orientation
+        let frame:CGRect
+        let displayBounds:CGRect
+        let sx:CGFloat,sy:CGFloat
+        init?(_ screenshot:XCUIScreenshot,frame:CGRect){
+            let actual=screenshot.image
+            guard let raw=actual.cgImage,frame.width>frame.height,
+                  frame.minX>=(-0.5),frame.minY>=(-0.5),
+                  actual.imageOrientation == .up || actual.imageOrientation == .left || actual.imageOrientation == .right else{return nil}
+            let turned=actual.imageOrientation == .left || actual.imageOrientation == .right
+            let w=CGFloat(turned ? raw.height:raw.width),h=CGFloat(turned ? raw.width:raw.height)
+            let x=w/frame.width,y=h/frame.height
+            guard w>h,actual.size.width>actual.size.height,x>1,abs(x-y)<0.04 else{return nil}
+            image=raw;orientation=actual.imageOrientation;self.frame=frame
+            displayBounds=CGRect(x:0,y:0,width:w,height:h);sx=x;sy=y
+        }
+        func displayRect(_ actual:CGRect)->CGRect{
+            CGRect(x:(actual.minX-frame.minX)*sx,y:(actual.minY-frame.minY)*sy,
+                   width:actual.width*sx,height:actual.height*sy).integral
+        }
+        func crop(_ display:CGRect)->CGImage?{
+            guard !display.isEmpty,displayBounds.contains(display) else{return nil}
+            let raw:CGRect
+            switch orientation{
+            case .up:raw=display
+            case .left:
+                raw=CGRect(x:CGFloat(image.width)-display.maxY,y:display.minX,width:display.height,height:display.width)
+            case .right:
+                raw=CGRect(x:display.minY,y:CGFloat(image.height)-display.maxX,width:display.height,height:display.width)
+            default:return nil
+            }
+            guard CGRect(x:0,y:0,width:CGFloat(image.width),height:CGFloat(image.height)).contains(raw) else{return nil}
+            return image.cropping(to:raw)
+        }
+    }
+
     override func setUpWithError() throws {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
@@ -479,19 +521,16 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
             let item=pad(isBird,"Perspective")
             let value=item.value as? String ?? ""
             func sample(_ raw:XCUIScreenshot)->(Data,Double,Double,[UInt8])?{
-                guard let image=raw.image.cgImage,app.frame.width>app.frame.height,
-                      app.frame.minX>=(-0.5),app.frame.minY>=(-0.5) else{return nil}
-                let sx=CGFloat(image.width)/app.frame.width,sy=CGFloat(image.height)/app.frame.height
-                guard sx>1,abs(sx-sy)<0.04 else{return nil}
+                guard let raster=NativeLandscapeRaster(raw,frame:app.frame) else{return nil}
                 let art=fit(item,isBird)
-                let r=CGRect(x:art.minX*sx,y:art.minY*sy,width:art.width*sx,height:art.height*sy).integral
+                let r=raster.displayRect(art)
                 let interior=r.insetBy(dx:r.width*0.12,dy:r.height*0.12).integral
-                guard interior.width>50,interior.height>50,CGRect(x:0,y:0,width:image.width,height:image.height).contains(interior),
-                      let cropped=image.cropping(to:interior),let png=UIImage(cgImage:cropped).pngData()else{return nil}
+                guard interior.width>50,interior.height>50,raster.displayBounds.contains(interior),
+                      let cropped=raster.crop(interior),let png=UIImage(cgImage:cropped).pngData()else{return nil}
                 var blue=0,white=0,total=0;var colors=[UInt8]()
                 for u in 1...9{for v in 1...9{
                     let x=r.minX+r.width*CGFloat(u)/10,y=r.minY+r.height*CGFloat(v)/10
-                    guard let cell=image.cropping(to:CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
+                    guard let cell=raster.crop(CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
                     var rgba=[UInt8](repeating:0,count:4)
                     let wrote=rgba.withUnsafeMutableBytes{bytes->Bool in
                         guard let cs=CGColorSpace(name:CGColorSpace.sRGB),
@@ -1079,17 +1118,14 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
                 element.exists && (element.value as? String)==value && self.frameVisible(app,element,hit:false)
             }
             func sample(_ raw:XCUIScreenshot)->(Data,Double,Double)?{
-                guard let image=raw.image.cgImage,app.frame.width>app.frame.height,
-                      app.frame.minX>=(-0.5),app.frame.minY>=(-0.5) else{return nil}
-                let sx=CGFloat(image.width)/app.frame.width,sy=CGFloat(image.height)/app.frame.height
-                guard sx>1,abs(sx-sy)<0.04 else{return nil}
+                guard let raster=NativeLandscapeRaster(raw,frame:app.frame) else{return nil}
                 let bounds=element.frame
                 let width=min(bounds.width,bounds.height*16/9)
                 let height=width*9/16
                 let art=CGRect(x:bounds.midX-width/2,y:bounds.midY-height/2,width:width,height:height)
-                let r=CGRect(x:art.minX*sx,y:art.minY*sy,width:art.width*sx,height:art.height*sy).integral
-                guard r.width>100,r.height>100,CGRect(x:0,y:0,width:image.width,height:image.height).contains(r),
-                      let cropped=image.cropping(to:r.insetBy(dx:r.width*0.06,dy:r.height*0.06).integral),
+                let r=raster.displayRect(art)
+                guard r.width>100,r.height>100,raster.displayBounds.contains(r),
+                      let cropped=raster.crop(r.insetBy(dx:r.width*0.06,dy:r.height*0.06).integral),
                       let encoded=UIImage(cgImage:cropped).pngData() else{return nil}
                 // Authorised original bird and cat assets are independently
                 // distinguishable: blue-green bird image vs cream/white cat.
@@ -1098,7 +1134,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
                 for u in 1...9{for v in 1...8{
                     let x=r.minX+r.width*CGFloat(u)/10
                     let y=r.minY+r.height*(0.04+CGFloat(v)/10)
-                    guard let cell=image.cropping(to:CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
+                    guard let cell=raster.crop(CGRect(x:x.rounded(),y:y.rounded(),width:1,height:1))else{return nil}
                     var rgba=[UInt8](repeating:0,count:4)
                     let wrote=rgba.withUnsafeMutableBytes{bytes->Bool in
                         guard let cs=CGColorSpace(name:CGColorSpace.sRGB),

@@ -3823,7 +3823,10 @@ struct PaperTemplateShelf:View{
             .task{await load()}
             .sheet(isPresented:$showCreate){customForm}
             .confirmationDialog("Replace writing?",isPresented:$confirmReplace,titleVisibility:.visible){
-                Button("Replace title and writing",role:.destructive){if let selected,!onChoose(selected,true){error="The template could not be applied. The current note was kept."}}
+                Button("Replace title and writing",role:.destructive){
+                    guard let selected else{return}
+                    applyChoice(selected,replace:true)
+                }
                 Button("Keep current note",role:.cancel){}
             }message:{Text("Your cover, background, tags and attachments remain. You can undo this change.")}
             .confirmationDialog("Delete your template?",isPresented:$showDeleteConfirmation,titleVisibility:.visible){
@@ -3979,12 +3982,19 @@ struct PaperTemplateShelf:View{
                     .accessibilityIdentifier("editor-template-full-content")
             }
             Button{
-                if requiresConfirmation{confirmReplace=true}else if !onChoose(template,false){error="The template could not be applied."}
+                if requiresConfirmation{confirmReplace=true}else{applyChoice(template,replace:false)}
             }label:{
                 PaperCopy(value:"Use template",size:15,bold:true,color:p.onPrimary)
                     .frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
             }.padding(.horizontal,22).padding(.vertical,8).accessibilityIdentifier("editor-template-apply")
         }
+    }
+    private func applyChoice(_ template:NoteTemplate,replace:Bool){
+        // Only the actual accepted template application returns to the
+        // gallery; Cancel or an unavailable owner retains the full preview.
+        guard selected==template else{return}
+        if onChoose(template,replace){selected=nil;error=nil}
+        else{error=replace ? "The template could not be applied. The current note was kept.":"The template could not be applied."}
     }
     private func openCreate(fromDraft:Bool){
         useSourceDraft=fromDraft && sourceDraft != nil

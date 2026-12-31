@@ -570,12 +570,19 @@ jobs:
         run: |
           set -euo pipefail
           case "$PAPER_GROUP" in
-            writing) cases="writing,templates"; compact=(--no-compact);;
-            media) cases="attachments,share"; compact=(--no-compact);;
-            scanner) cases="scanner,scan-review"; compact=();;
+            writing) cases="writing,templates";;
+            media) cases="attachments,share";;
+            scanner) cases="scanner,scan-review";;
             *) exit 2;;
           esac
-          python3 tools/paper-native-scope-receipt.py "$EVIDENCE" --registry tools/paper-native-scope.json --scope C --platform iphone --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --device "$(cat "$EVIDENCE/device.txt" 2>/dev/null || echo unavailable)" --os "$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || echo unavailable)" --viewport "Actual native iPhone display; no forced density or resizing" --build-proof "$EVIDENCE/build-proof.txt" --cases "$cases" --group "$PAPER_GROUP" "${compact[@]}"
+          # macOS Bash 3.2 with nounset cannot expand an empty array.
+          # Retain the scanner partition's real compact journey explicitly.
+          set -- "$EVIDENCE" --registry tools/paper-native-scope.json --scope C --platform iphone --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" --device "$(cat "$EVIDENCE/device.txt" 2>/dev/null || echo unavailable)" --os "$(cat "$EVIDENCE/runtime.txt" 2>/dev/null || echo unavailable)" --viewport "Actual native iPhone display; no forced density or resizing" --build-proof "$EVIDENCE/build-proof.txt" --cases "$cases" --group "$PAPER_GROUP"
+          if [ "$PAPER_GROUP" = scanner ]; then
+            python3 tools/paper-native-scope-receipt.py "$@"
+          else
+            python3 tools/paper-native-scope-receipt.py "$@" --no-compact
+          fi
       - name: Retain real Batch C iPhone partition evidence
         if: always()
         uses: actions/upload-artifact@v4
