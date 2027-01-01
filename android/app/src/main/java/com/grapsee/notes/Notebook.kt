@@ -25,13 +25,14 @@ data class Note(val id: String, val title: String, val body: String, val updated
     val themeIndex:Int?=null,val paperColor:String?=null,val penColor:String?=null,val customCover:CustomNoteCover?=null,
     val paperCoverIndex:Int?=null,val checklistDueAt:Long?=null,
     val archivedAt:Long?=null,val hideCover:Boolean?=null,
-    val stickers:List<NoteStickerPlacement> = emptyList()) {
+    val stickers:List<NoteStickerPlacement> = emptyList(),
+    val templatePresentation:PaperTemplatePresentation?=null,val documentVisuals:PaperDocumentVisuals=PaperDocumentVisuals(),val checklistRows:PaperChecklistRows?=null) {
     val rich get()=richVersion==1
     val displayTitle get() = title.trim().ifEmpty { "Untitled note" }
 }
 const val noteAppearanceCount=20
 /** Highest notebook schema understood by this reader; writer remains conditional. */
-internal const val notebookReadSchemaVersion=11
+internal const val notebookReadSchemaVersion=13
 /** Stable explicit Paper cover choices: p5 thumbnail, p6, p7. Not automatic identities. */
 const val paperNoteCoverCount=13
 const val paperFolderIllustrationCount=9
@@ -233,7 +234,7 @@ fun committedDraftMatches(note:Note,draft:Draft):Boolean =
         (note.id==draft.draftId||note.id==draft.original?.id)&&
         note.title==draft.title&&note.body==draft.body&&note.folderId==draft.folderId&&
         note.pinned==draft.pinned&&note.favorite==draft.favorite&&note.archived==(draft.original?.archived?:draft.newArchived)&&
-        note.tags==draft.tags&&note.attachments==draft.attachments&&note.stickers==draft.stickers&&note.artIndex==draft.artIndex&&note.customCover==draft.customCover&&note.paperCoverIndex==draft.paperCoverIndex&&note.checklistDueAt==draft.checklistDueAt&&note.hideCover==draft.hideCover&&
+        note.tags==draft.tags&&note.attachments==draft.attachments&&note.stickers==draft.stickers&&note.templatePresentation==draft.templatePresentation&&note.documentVisuals==draft.documentVisuals&&note.checklistRows==(if(draft.original!=null&&note.id==draft.draftId&&note.id!=draft.original.id)draft.checklistRows?.copied(draft.draftId)else draft.checklistRows)&&note.artIndex==draft.artIndex&&note.customCover==draft.customCover&&note.paperCoverIndex==draft.paperCoverIndex&&note.checklistDueAt==draft.checklistDueAt&&note.hideCover==draft.hideCover&&
         note.themeIndex==draft.themeIndex&&note.paperColor==draft.paperColor&&note.penColor==draft.penColor&&
         note.checklist==draft.checklist&&note.richVersion==draft.richVersion&&note.runs==draft.runs&&
         note.legacyTextSource==draftLegacySource(draft)
@@ -330,8 +331,8 @@ private fun validFolderGraph(folders:List<NoteFolder>):Boolean {
 }
 private fun validHistoricalNote(note:Note):Boolean =
     runCatching{UUID.fromString(note.id).toString()==note.id}.getOrDefault(false)&&
-    (note.title.isNotBlank()||note.body.isNotBlank()||note.attachments.isNotEmpty()||note.customCover?.isValid==true||note.stickers.isNotEmpty())&&
-    validNoteStickers(note.stickers)&&
+    (note.title.isNotBlank()||note.body.isNotBlank()||note.attachments.isNotEmpty()||note.customCover?.isValid==true||note.stickers.isNotEmpty()||!note.documentVisuals.empty)&&
+    (note.checklistRows?.valid(note.body,note.checklist,note.templatePresentation?.layoutAttached==true)!=false)&&runCatching{note.documentVisuals.checked()}.isSuccess&&validNoteStickers(note.stickers)&&(note.templatePresentation?.isValid(note.body)!=false)&&
     note.tags.distinct().size==note.tags.size&&note.tags.all{it.isNotBlank()}&&validAttachments(note.attachments)&&
     validNoteAppearance(note.artIndex,note.themeIndex,note.paperColor,note.penColor,note.customCover,note.paperCoverIndex,note.hideCover)&&
     (note.richVersion==null&&note.runs.isEmpty()&&note.legacyTextSource==null||note.richVersion==1&&validRichRuns(note.body,note.runs))&&
@@ -374,6 +375,29 @@ class Notebook(
 ) {
     private companion object { val writerLock = Any() }
 
+    internal var deskBeforeWrite:((Note?,Note,Boolean,Map<String,Any?>?)->Unit)?=null
+    internal fun <T> withDeskExpected(expected:NotebookSnapshot,read:()->T):T=synchronized(writerLock){
+        if(readLocked()!=expected)throw NotebookChanged();read()
+    }
+    internal fun linkOrdinaryRows(expected:NotebookSnapshot,n:Note):NotebookSnapshot=mutate(expected){src->
+        require(n in src.notes&&!n.archived&&n.checklistRows==null)
+        val tracked=requireNotNull(PaperChecklistRows.migrate(n)){"Only real ordinary checkbox rows can be linked"}
+        src.copy(notes=src.notes.map{if(it==n)n.copy(checklistRows=tracked)else it})
+    }
+    internal fun setDeskTask(expected:NotebookSnapshot,n:Note,line:Int,stage:String,due:String?,rowId:String):NotebookSnapshot=synchronized(writerLock){
+        val current=readLocked();if(current!=expected||n !in current.notes||n.archived)throw NotebookChanged()
+        val raw=n.body.split('\n');require(line in raw.indices)
+        val before=checklistTask(raw[line])?:throw NotebookChanged();require(before.checked!=(stage=="done"))
+        val re=Regex("""^\s*(?:[-*+] |\d+[.)] )\[([ xX])\]""").find(raw[line])?:throw NotebookChanged()
+        val replacement=raw[line].replaceRange(re.groups[1]!!.range,if(stage=="done")"x" else " ")
+        val newBody=raw.toMutableList().apply{set(line,replacement)}.joinToString("\n")
+        val stamp=now();val dd=Draft(n,n.title,n.body);val meta=if(n.templatePresentation?.layoutAttached==true)null else paperRowsEdit(dd,dd.copy(body=newBody),"toggle",line,at=stamp).checklistRows
+        val nextNote=n.copy(updated=stamp,body=newBody,checklistRows=meta,runs=if(n.rich)replaceRichText(n.body,newBody,n.runs).runs else n.runs)
+        val next=withHistory(current,current.copy(notes=current.notes.map{if(it.id==n.id)nextNote else it}))
+        require(validCatalog(next));deskBeforeWrite?.invoke(n,nextNote,false,mapOf("id" to rowId,"line" to line,"stage" to stage,"due" to due,"zone" to java.time.ZoneId.systemDefault().id))
+        writeLocked(next);next
+    }
+
     fun read(): List<Note> = snapshot().notes
     fun snapshot(): NotebookSnapshot = synchronized(writerLock) { readLocked() }
 
@@ -403,6 +427,7 @@ class Notebook(
         // Android's JSONObject getters coerce strings; reject malformed known fields instead.
         val version = root.get("version") as? Int ?: throw InvalidNotebook()
         if (version !in 1..notebookReadSchemaVersion) throw InvalidNotebook()
+        val documents=PaperVisualTable(root,version>=12)
         val hasCatalog=version>=3
         val stickerAssets=NotebookStickerAssets.read(root,version>=11)
         if(version<11){
@@ -458,8 +483,10 @@ class Notebook(
             val time = when (stamp) { is Long -> stamp; is Int -> stamp.toLong(); else -> throw InvalidNotebook() }
             val cover=readCustomCover(row)
             val stickers=readNoteStickers(row,version>=11,stickerAssets)
+            val visuals=documents.read(row)
+            if(row.has("checklistRows")&&version<13)throw InvalidNotebook()
             if (UUID.fromString(id).toString() != id ||
-                (title.isBlank() && body.isBlank() && (!hasCatalog || row.objects("attachments").isEmpty()) && cover==null && stickers.isEmpty())) throw InvalidNotebook()
+                (title.isBlank() && body.isBlank() && (!hasCatalog || row.objects("attachments").isEmpty()) && cover==null && stickers.isEmpty() && visuals.empty)) throw InvalidNotebook()
             val folder = if (version == 1 || row.isNull("folderId")) null else
                 row.get("folderId") as? String ?: throw InvalidNotebook()
             if(version<10&&(row.has("archivedAt")||(!row.isNull("paperCoverIndex")&&row.integer("paperCoverIndex")>=10)))throw InvalidNotebook()
@@ -477,7 +504,7 @@ class Notebook(
                 if(row.isNull("penColor"))null else row.string("penColor"),cover,
                 if(row.isNull("paperCoverIndex"))null else row.integer("paperCoverIndex"),
                 if(row.isNull("checklistDueAt"))null else row.long("checklistDueAt"),
-                if(row.isNull("archivedAt"))null else row.long("archivedAt"),if(row.isNull("hideCover"))null else row.boolean("hideCover"),stickers)
+                if(row.isNull("archivedAt"))null else row.long("archivedAt"),if(row.isNull("hideCover"))null else row.boolean("hideCover"),stickers,readTemplatePresentation(row,version>=12,body),visuals,PaperChecklistRows.read(row,version>=13,body,row.optBoolean("checklist"),row.optJSONObject("templatePresentation")?.optBoolean("layoutAttached")==true))
             else Note(id, title, body, time, folder)
         }
         val notes=root.objects("notes").map(::decodeNote)
@@ -507,7 +534,8 @@ class Notebook(
                     })
             },
             root.strings("recentSearches"),deleted,revisions) else NotebookSnapshot(notes,folders)
-        stickerAssets.requireAllReferenced()
+        require((version==13)==(notes.any{it.checklistRows!=null}||deleted.any{it.note.checklistRows!=null}||revisions.any{it.note.checklistRows!=null}))
+        stickerAssets.requireAllReferenced();documents.finish()
         if(!validCatalog(snapshot)) throw InvalidNotebook()
         return snapshot
     }
@@ -525,7 +553,7 @@ class Notebook(
                 archived=newArchived,tags=newTags.toList(),attachments=newAttachments.toList(),archivedAt=if(newArchived)now()else null)
         }
         if(before.none{it.id==id})throw NotebookChanged()
-        return before.map{if(it.id==id)it.copy(title=title,body=body,updated=now(),folderId=folderId,runs=if(it.rich)replaceRichText(it.body,body,it.runs).runs else emptyList())else it}
+        return before.map{if(it.id==id)it.copy(title=title,body=body,checklistRows=it.checklistRows.takeIf{_->it.body==body},templatePresentation=it.templatePresentation?.let{p->if(p.isValid(body))p else p.detached()},updated=now(),folderId=folderId,runs=if(it.rich)replaceRichText(it.body,body,it.runs).runs else emptyList())else it}
     }
 
     // Compatibility API; existing callers compare the note list as before.
@@ -567,9 +595,10 @@ class Notebook(
             tags=draft.tags.toList(),attachments=draft.attachments.toList(),viewed=if(original!=null)current.notes.firstOrNull{it.id==target}?.viewed else null,
             artIndex=draft.artIndex,created=if(copyAsNew)now() else original?.created?:draft.created,checklist=draft.checklist,committedDraftId=draft.draftId,richVersion=draft.richVersion,runs=draft.runs.toList(),legacyTextSource=source,
             themeIndex=draft.themeIndex,paperColor=draft.paperColor,penColor=draft.penColor,customCover=draft.customCover,paperCoverIndex=draft.paperCoverIndex,checklistDueAt=draft.checklistDueAt,
-            archivedAt=if(original!=null)original.archivedAt else if(draft.original?.archived?:draft.newArchived)now() else null,hideCover=draft.hideCover,stickers=draft.stickers.toList())
+            archivedAt=if(original!=null)original.archivedAt else if(draft.original?.archived?:draft.newArchived)now() else null,hideCover=draft.hideCover,stickers=draft.stickers.toList(),templatePresentation=draft.templatePresentation,documentVisuals=draft.documentVisuals,checklistRows=if(copyAsNew)draft.checklistRows?.copied(target)else draft.checklistRows)
         val next=withHistory(current,current.copy(notes=if(original==null)current.notes+saved else current.notes.map{if(it.id==target)saved else it}))
         require(validCatalog(next))
+        deskBeforeWrite?.invoke(original,saved,true,null)
         writeLocked(next)
         next
     }
@@ -652,7 +681,7 @@ class Notebook(
         val live=current.notes.firstOrNull{it.id==noteId}?:throw NotebookChanged()
         if(expectedNote!=null&&live!=expectedNote)throw NotebookChanged()
         val past=current.revisions.firstOrNull{it.id==revisionId&&it.noteId==noteId}?.note?:throw NotebookChanged()
-        val next=live.copy(title=past.title,body=past.body,updated=now(),attachments=past.attachments,stickers=past.stickers,
+        val next=live.copy(title=past.title,body=past.body,updated=now(),attachments=past.attachments,stickers=past.stickers,templatePresentation=past.templatePresentation,documentVisuals=past.documentVisuals,checklistRows=past.checklistRows,
             artIndex=past.artIndex,checklist=past.checklist,committedDraftId=null,richVersion=past.richVersion,
             runs=past.runs,legacyTextSource=past.legacyTextSource,themeIndex=past.themeIndex,paperColor=past.paperColor,
             penColor=past.penColor,customCover=past.customCover,paperCoverIndex=past.paperCoverIndex,checklistDueAt=past.checklistDueAt,hideCover=past.hideCover)
@@ -663,7 +692,7 @@ class Notebook(
         current.copy(revisions=current.revisions.filterNot{it.noteId==noteId&&it.id==revisionId})
     }
     private fun sameRevisionContent(a:Note,b:Note):Boolean =
-        a.title==b.title&&a.body==b.body&&a.attachments==b.attachments&&a.stickers==b.stickers&&a.artIndex==b.artIndex&&
+        a.title==b.title&&a.body==b.body&&a.attachments==b.attachments&&a.stickers==b.stickers&&a.templatePresentation==b.templatePresentation&&a.documentVisuals==b.documentVisuals&&a.checklistRows==b.checklistRows&&a.artIndex==b.artIndex&&
         a.checklist==b.checklist&&a.richVersion==b.richVersion&&a.runs==b.runs&&a.legacyTextSource==b.legacyTextSource&&
         a.themeIndex==b.themeIndex&&a.paperColor==b.paperColor&&a.penColor==b.penColor&&a.customCover==b.customCover&&
         a.paperCoverIndex==b.paperCoverIndex&&a.checklistDueAt==b.checklistDueAt&&a.hideCover==b.hideCover
@@ -800,7 +829,12 @@ class Notebook(
         val match=Regex("""^\s*(?:[-*+] |\d+[.)] )\[([ xX])\]""").find(line)?:throw IllegalArgumentException("Not a checklist item")
         val checkbox=match.groups[1]!!
         lines[lineIndex]=line.replaceRange(checkbox.range,if(checkbox.value==" ") "x" else " ")
-        current.copy(notes=current.notes.map{n->if(n.id==id)n.copy(body=lines.joinToString("\n"),updated=now(),runs=if(n.rich)replaceRichText(n.body,lines.joinToString("\n"),n.runs).runs else emptyList())else n})
+        val newBody=lines.joinToString("\n");val stamp=now();val prior=Draft(note,note.title,note.body)
+        val meta=paperRowsEdit(prior,prior.copy(body=newBody),"toggle",lineIndex,at=stamp).checklistRows
+        val saved=note.copy(body=newBody,checklistRows=meta,updated=stamp,runs=if(note.rich)replaceRichText(note.body,newBody,note.runs).runs else emptyList())
+        val task=(paperStructuredDeskTasks(saved)+paperOrdinaryDeskTasks(saved)).singleOrNull{it.line==lineIndex}
+        deskBeforeWrite?.invoke(note,saved,false,task?.let{mapOf("id" to it.id,"stage" to if(it.checked)"done"else "unknown","keepDue" to true,"zone" to java.time.ZoneId.systemDefault().id)})
+        current.copy(notes=current.notes.map{if(it.id==id)saved else it})
     }
     /** Explicit batch unlink of real note attachment references; no external provider byte deletion. */
     fun removeAttachments(expected:NotebookSnapshot,selected:List<Pair<String,String>>):NotebookSnapshot=mutate(expected){current->
@@ -838,6 +872,7 @@ class Notebook(
                     n.paperCoverIndex?.let{put("paperCoverIndex",it)}
                     n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)}
                     n.archivedAt?.let{put("archivedAt",it)}
+                    writeTemplatePresentation(n.templatePresentation,n.body);n.documentVisuals.writeTo(this);writeRows(n.checklistRows,n.body,n.checklist,n.templatePresentation?.layoutAttached==true)
                     if(n.stickers.isNotEmpty())put("stickerPlacements",noteStickersJson(n.stickers,referencesOnly=true))
                 }
         }
@@ -864,7 +899,11 @@ class Notebook(
             })}})}
         // Keep old data at v6. An older binary must refuse new metadata rather than silently dropping it.
         val stickerTable=NotebookStickerAssets.encode(snapshot.notes+snapshot.deletedNotes.map{it.note}+snapshot.revisions.map{it.note})
+        val visualTable=PaperVisualTable.encode((snapshot.notes+snapshot.deletedNotes.map{it.note}+snapshot.revisions.map{it.note}).map{it.documentVisuals})
         val version=when{
+            (snapshot.notes+snapshot.deletedNotes.map{it.note}+snapshot.revisions.map{it.note}).any{it.checklistRows!=null}->13
+            visualTable.length()>0->12
+            (snapshot.notes+snapshot.deletedNotes.map{it.note}+snapshot.revisions.map{it.note}).any{it.templatePresentation!=null}->12
             snapshot.folders.any{it.hasCatalogArtwork}||(snapshot.notes+snapshot.deletedNotes.map{it.note}+snapshot.revisions.map{it.note}).any{it.stickers.isNotEmpty()}->11
             snapshot.deletedNotes.isNotEmpty()||snapshot.revisions.isNotEmpty()||snapshot.notes.any{it.archivedAt!=null||(it.paperCoverIndex?:-1)>=10}->10
             snapshot.notes.any{(it.paperCoverIndex?:-1)>=5||it.checklistDueAt!=null||it.hideCover!=null||it.attachments.any{a->a.hasPaperMetadata}}->9
@@ -875,6 +914,7 @@ class Notebook(
         val encoded = JSONObject().put("version", version).put("notes", array).put("folders", folderRows)
             .put("tags",tagRows).put("collections",collectionRows).put("recentSearches",JSONArray(snapshot.recentSearches))
             .apply{
+                if(visualTable.length()>0)put("visualAssets",visualTable)
                 if(stickerTable.length()>0)put("stickerAssets",stickerTable)
                 if(snapshot.deletedNotes.isNotEmpty())put("deletedNotes",JSONArray().apply{
                     snapshot.deletedNotes.forEach{put(JSONObject().put("note",encodeNote(it.note)).put("deletedAt",it.deletedAt))}
@@ -884,6 +924,7 @@ class Notebook(
                 })
             }
         val data=strictLocalJsonBytes(encoded)
+        if(visualTable.length()>0&&data.size>MAX_PAPER_NOTEBOOK_EXPORT_BYTES)throw IOException("Visual artwork exceeds the portable notebook limit; no changes were saved.")
         // A mutation is published only if the exact encoded document can be
         // decoded back to every requested field, including historical notes.
         if(decodeNotebook(data)!=snapshot)throw InvalidNotebook()

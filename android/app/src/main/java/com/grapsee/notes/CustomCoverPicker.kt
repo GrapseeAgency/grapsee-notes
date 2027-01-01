@@ -46,14 +46,14 @@ private fun readSelectedCoverBytes(context:Context,uri:Uri):ByteArray {
         output.toByteArray()
     }
 }
-private fun decodeCoverBitmap(bytes:ByteArray):Bitmap {
+private fun decodeCoverBitmap(bytes:ByteArray,maximum:Int=CustomNoteCover.maximumDimension):Bitmap {
     if(Build.VERSION.SDK_INT>=28){
         val source=ImageDecoder.createSource(ByteBuffer.wrap(bytes))
         return ImageDecoder.decodeBitmap(source){decoder,info,_->
             val width=info.size.width
             val height=info.size.height
             if(!validSourceSize(width,height))throw IOException("Selected image dimensions are too large")
-            val (w,h)=coverDimensions(width,height,CustomNoteCover.maximumDimension)
+            val (w,h)=coverDimensions(width,height,maximum)
             decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetSize(w,h)
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
@@ -66,13 +66,16 @@ private fun decodeCoverBitmap(bytes:ByteArray):Bitmap {
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     if(!validSourceSize(bounds.outWidth,bounds.outHeight))throw IOException("Selected image is damaged or too large")
     var sample=1
-    while(max(bounds.outWidth,bounds.outHeight)/sample>CustomNoteCover.maximumDimension*2)sample*=2
+    while(max(bounds.outWidth,bounds.outHeight)/sample>maximum*2)sample*=2
     val options=BitmapFactory.Options().apply{
         inSampleSize=sample
         inPreferredConfig=Bitmap.Config.ARGB_8888
         inPreferredColorSpace=ColorSpace.get(ColorSpace.Named.SRGB)
     }
     val decoded=BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)?:throw IOException("Cannot decode the selected image")
+    return orientPaperRasterSafe(decoded,bytes)
+}
+internal fun orientPaperRasterSafe(decoded:Bitmap,bytes:ByteArray):Bitmap{
     val orientation=runCatching{
         ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL)
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
@@ -98,7 +101,9 @@ private fun decodeCoverBitmap(bytes:ByteArray):Bitmap {
  * original name/path, raw provider URI or source EXIF is stored. Call on IO. */
 fun normalizeCustomNoteCover(context:Context,uri:Uri):CustomNoteCover {
     check(Looper.myLooper()!=Looper.getMainLooper()){"Cover import must run off the UI thread"}
-    val input=readSelectedCoverBytes(context,uri)
+    return normalizeCustomCoverBytes(readSelectedCoverBytes(context,uri))
+}
+private fun normalizeCustomCoverBytes(input:ByteArray):CustomNoteCover {
     val decoded=decodeCoverBitmap(input)
     try{
         for(maximum in listOf(CustomNoteCover.maximumDimension,640,512,384,256)){
@@ -115,4 +120,22 @@ fun normalizeCustomNoteCover(context:Context,uri:Uri):CustomNoteCover {
         }
         throw IOException("The selected image could not be reduced to a safe cover size")
     }finally{decoded.recycle()}
+}
+
+// The ordinary photo chooser has always stripped metadata. Preserve that rule
+// while using a much sharper display. Only the explicitly labeled Original
+// import retains source file bytes; neither path rereads a mutable provider.
+internal fun normalizePaperDeviceCover(context:Context,uri:Uri):Pair<CustomNoteCover,PaperVisualRef>{
+    check(Looper.myLooper()!=Looper.getMainLooper())
+    val input=readSelectedCoverBytes(context,uri)
+    val legacy=normalizeCustomCoverBytes(input);var image=decodeCoverBitmap(input,1600)
+    try{
+        val (w,h)=coverDimensions(image.width,image.height,1600)
+        if(w!=image.width||h!=image.height){val next=Bitmap.createScaledBitmap(image,w,h,true);if(next!==image)image.recycle();image=next}
+        while(true){val out=ByteArrayOutputStream();check(image.compress(Bitmap.CompressFormat.PNG,100,out));val png=out.toByteArray()
+            if(png.size<=4*1024*1024){val blob=PaperVisualBlob.of(png);return legacy to PaperVisualRef(blob,blob,"png",image.width,image.height,image.width,image.height,1,"Custom cover").checked()}
+            val next=Bitmap.createScaledBitmap(image,max(1,(image.width*.85).toInt()),max(1,(image.height*.85).toInt()),true)
+            check(next!==image);image.recycle();image=next
+        }
+    }finally{image.recycle()}
 }

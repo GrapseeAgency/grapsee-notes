@@ -7,6 +7,12 @@ import CoreGraphics
 // No WebKit, network references, entities, scripting, CSS or remote assets.
 enum DrawingSVGImport {
     enum Failure: Error {case unsupported,invalid,tooLarge}
+    static func visualViewport(_ bytes:Data)throws->(Int,Int){
+        let parser=try validatedParser(bytes,noteVisual:true)
+        guard let size=parser.requestedSize ?? parser.viewBox?.size,size.width>=1,size.height>=1,size.width<=4096,size.height<=4096,
+              size.width.rounded()==size.width,size.height.rounded()==size.height else{throw Failure.invalid}
+        return (Int(size.width),Int(size.height))
+    }
     static func pngData(_ data:Data)throws->Data {
         let delegate=try validatedParser(data)
         guard let viewBox=delegate.viewBox else{throw Failure.invalid}
@@ -40,11 +46,12 @@ enum DrawingSVGImport {
         return bytes
     }
 
-    private static func validatedParser(_ data:Data)throws->Parser {
+    private static func validatedParser(_ data:Data,noteVisual:Bool=false)throws->Parser {
         guard !data.isEmpty,data.count<=2*1024*1024,let utf8=String(data:data,encoding:.utf8) else{throw Failure.tooLarge}
         let check=utf8.lowercased()
         guard !check.contains("<!doctype"),!check.contains("<!entity"),!check.contains("<script"),!check.contains("<?xml-stylesheet") else{throw Failure.unsupported}
         let delegate=Parser(),parser=XMLParser(data:data)
+        delegate.noteVisual=noteVisual
         parser.shouldProcessNamespaces=true;parser.shouldReportNamespacePrefixes=false;parser.shouldResolveExternalEntities=false
         parser.delegate=delegate
         guard parser.parse(),!delegate.bad,delegate.stack.isEmpty,let viewBox=delegate.viewBox,
@@ -138,6 +145,7 @@ enum DrawingSVGImport {
     private struct Node {let path:CGPath;let style:Style;let tag:String;let curves:GeometryRegion}
     private final class Parser:NSObject,XMLParserDelegate {
         var bad=false
+        var noteVisual=false
         var stack:[Style]=[]
         var tags:[String]=[]
         var nodes:[Node]=[]
@@ -156,6 +164,7 @@ enum DrawingSVGImport {
             elementCount+=1
             guard tags.count<16,elementCount<=500,namespaceURI==nil || namespaceURI=="" || namespaceURI=="http://www.w3.org/2000/svg" else{fail(parser);return}
             let tag=elementName
+            if noteVisual && !["svg","g","path","line","polyline","polygon","rect","circle","ellipse"].contains(tag){fail(parser);return}
             let specific:Set<String>
             switch tag{
             case "svg":specific=["width","height","viewBox","xmlns","version","preserveAspectRatio"]

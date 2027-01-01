@@ -1333,7 +1333,7 @@ struct ExpandedNotesPage: View {
         case .reminder(let id):paperReminderPage(id)
         case .allNotes:paperAllNotesPage
         case .create:paperCreatePage
-        case .draftDesk:PaperDraftDeskPage(notebook:book.store,close:onBack)
+        case .draftDesk:PaperDraftDeskPage(notebook:book.store,close:onBack,openNote:onRead,openFolder:onOpenFolder,openReminders:{onNavigate(.notifications)},newNote:{onNew(nil)},newCheck:onCreateChecklist,newDrawing:onCreateDrawing)
         case .more:paperMorePage
         default:EmptyView()
         }
@@ -2347,7 +2347,17 @@ struct ExpandedNotesPage: View {
                         run{try await onMetadata(note,nil,!note.favorite,nil,nil)}
                     }.accessibilityAddTraits(note.favorite ? .isSelected:[])
                 }.padding(.top,4)
-                PaperCopy(value:note.displayTitle,size:28,bold:true,color:paperPalette.text).accessibilityAddTraits(.isHeader).accessibilityIdentifier("detail-title-resting").padding(.top,9)
+                if let chosen=note.coverVisual,note.hideCover != true{
+                    PaperPortableVisualView(visual:chosen,banner:true).accessibilityIdentifier("detail-note-cover").padding(.horizontal,-22).padding(.bottom,9)
+                }else if PaperDocumentCoverGeometry.hasExplicit(custom:note.customCover,paperIndex:note.paperCoverIndex,
+                        artworkIndex:note.artworkIndex,hidden:note.hideCover==true){
+                    PaperSelectedDocumentCover(custom:note.customCover,paperIndex:note.paperCoverIndex,artworkIndex:note.artworkIndex,dark:dark)
+                        .accessibilityElement(children:.ignore).accessibilityLabel("Selected note cover")
+                        .accessibilityIdentifier("detail-note-cover").padding(.horizontal,-22)
+                        .accessibilityValue(PaperDocumentCoverGeometry.value(custom:note.customCover,paperIndex:note.paperCoverIndex,artworkIndex:note.artworkIndex))
+                        .padding(.bottom,9)
+                }
+                Group{if let m=note.templatePresentation{PaperDocumentTitle(text:note.displayTitle,model:m,p:paperPalette,size:28)}else{PaperCopy(value:note.displayTitle,size:28,bold:true,color:paperPalette.text)}}.accessibilityAddTraits(.isHeader).accessibilityIdentifier("detail-title-resting").padding(.top,9)
                 PaperCopy(value:paperFullDate(note.updatedAt),size:12.8,color:paperPalette.secondary).padding(.top,7)
                 paperReaderTagRow(note).padding(.top,compact ? 7:15)
                 paperOrganizingRule().padding(.top,4).padding(.bottom,compact ? 9:19)
@@ -2368,14 +2378,26 @@ struct ExpandedNotesPage: View {
     private func paperNativeDocument(_ note:Note,compact:Bool)->some View{
         let bodyColor=detailHasPaper ? (detailColors?.pen ?? paperPalette.text):paperPalette.text
         return LazyVStack(alignment:.leading,spacing:compact ? 2:7){
-            if note.richVersion==1{
+            if let p=note.templatePresentation {
+                PaperDocumentProjection(model:p,text:note.body,palette:paperPalette,onMetadata:nil,visuals:note.inlineVisuals,field:{f,r,text,style in
+                    HStack(alignment:.top,spacing:5){
+                        if f.kind=="task",let task=RichTextCore.parseTaskLine(text){
+                            let row=(note.body as NSString).substring(to:r.location).utf8.reduce(0){$0+($1==10 ? 1:0)}
+                            paperTaskToggle(note,row,label:task.text,checked:task.checked)
+                        }
+                        PaperDocumentReadField(f:f,range:r,text:text,style:style,runs:note.richRuns,p:paperPalette,pen:bodyColor,accent:paperDocumentAccent(p,paperPalette),showTaskGlyph:false)
+                    }
+                })
+            }else if note.richVersion==1{
                 ForEach(expandedRichLines(note)){line in paperRichDocumentLine(note,line,color:bodyColor)}
             }else{
                 ForEach(Array(note.body.components(separatedBy:"\n").enumerated()),id:\.offset){item in paperLegacyDocumentLine(note,item.offset,item.element,color:bodyColor)}
             }
+            ForEach(paperVisuals(at:"end",id:nil,items:note.inlineVisuals,model:note.templatePresentation),id:\.id){item in PaperPortableVisualView(visual:item.visual)}
             if !note.stickers.isEmpty{PaperNoteStickerReaderBoard(stickers:note.stickers)}
         }.frame(maxWidth:.infinity,alignment:.leading)
             .padding(detailHasPaper ? 12:0)
+            .background{PaperDocumentPaperSurface(visual:note.paperVisual)}
             .background(detailHasPaper ? (detailColors?.background ?? paperPalette.background):Color.clear,in:RoundedRectangle(cornerRadius:12))
     }
     private func paperRichDocumentLine(_ note:Note,_ line:ExpandedRichLine,color:Color)->some View{
@@ -4128,7 +4150,7 @@ struct ExpandedNotesPage: View {
                     NotesCoverArtwork(custom:note.customCover,asset:prefix+"expand_thumb_"+String(note.artworkIndex ?? 0),paperIndex:note.paperCoverIndex,hidden:note.hideCover==true)
                         .frame(height:180*u).frame(maxWidth:.infinity).clipped().clipShape(RoundedRectangle(cornerRadius:18*u))
                         .overlay(RoundedRectangle(cornerRadius:18*u).strokeBorder(gold.opacity(0.35),lineWidth:0.8))
-                        .accessibilityLabel("Selected note cover").accessibilityIdentifier("detail-note-cover")
+                        .accessibilityLabel("Selected note cover").accessibilityIdentifier("detail-note-cover").padding(.horizontal,-22)
                         .accessibilityValue(note.customCover != nil ? "Custom image":"Artwork "+String((note.artworkIndex ?? 0)+1))
                 }
                 let actualTags=book.tags.filter{note.tags.contains($0.id)}
@@ -4610,7 +4632,7 @@ private func expandedTask(_ line:String)->(text:String,checked:Bool,prefixUTF16:
 /// UIKit's native attributed read-only text is selectable, supports explicit
 /// selected URL links, and lays out with real dynamic width and height. No
 /// editable control, hidden placeholder, or serialized Markdown is displayed.
-private struct ExpandedNativeRichText:UIViewRepresentable {
+struct ExpandedNativeRichText:UIViewRepresentable {
     let attributed:NSAttributedString
     let identifier:String
     var linkTint:UIColor?=nil
@@ -5338,11 +5360,42 @@ private enum PaperNoteShareFormat:String,CaseIterable,Identifiable,Sendable{
 private enum PaperNoteExport{
     static func cover(_ note:Note,dark:Bool)->UIImage?{
         guard note.hideCover != true else{return nil}
+        if let selected=note.coverVisual{return UIImage(data:selected.display)}
         if let custom=note.customCover{return UIImage(data:custom.data)}
-        if let index=note.paperCoverIndex,let asset=PaperNoteArtwork.asset(index:index,dark:dark){return UIImage(named:asset)}
-        if let index=note.artworkIndex{return UIImage(named:(dark ? "dark_":"light_")+"expand_thumb_"+String(index))}
+        if let asset=PaperDocumentCoverGeometry.asset(paperIndex:note.paperCoverIndex,artworkIndex:note.artworkIndex,dark:dark){
+            return UIImage(named:asset)
+        }
+        if note.paperCoverIndex != nil || note.artworkIndex != nil{return nil}
         let names=["paper_p2","paper_p3",dark ? "paper_book0d":"paper_book0l",dark ? "paper_book1d":"paper_book1l"]
         return UIImage(named:names[note.resolvedArtworkIndex%4])
+    }
+    // Export exactly the optional state the writer chose; never generate dates,
+    // author names or stars as samples. Detached groups retain their user values.
+    private static func templateDetails(_ note:Note)->[String]{
+        guard let model=note.templatePresentation else{return []}
+        var lines:[String]=[]
+        if let month=model.selectedMonth{lines.append("Calendar month: "+month)}
+        if !model.completedDates.isEmpty{lines.append("Completed dates: "+model.completedDates.joined(separator:", "))}
+        let ranges=model.fieldRanges(body:note.body)
+        for (index,g) in model.groups.enumerated(){
+            guard let stars=model.ratings[g.id] else{continue}
+            let name=g.fields.first.flatMap{ranges?[$0.id]}.map{(note.body as NSString).substring(with:$0)}
+            let label=name?.trimmingCharacters(in:.whitespacesAndNewlines)
+            lines.append((label?.isEmpty==false ? String(label!.prefix(240)):"Book "+String(index+1))+": "+String(stars)+" / 5")
+        }
+        return lines
+    }
+    private struct TemplateArt{
+        let caption:String
+        let name:String
+        let image:UIImage
+    }
+    private static func templateArt(_ note:Note,dark:Bool)throws->[TemplateArt]{
+        guard let m=note.templatePresentation else{return []}
+        return try m.groups.flatMap{PaperDocumentMedia.slots(m.templateId,group:$0.key)}.filter{!m.hiddenDefaultMedia.contains($0)}.map{slot in
+            guard let image=UIImage(named:PaperDocumentMedia.asset(slot,dark:dark)) else{throw NotesError.invalidMetadata}
+            return TemplateArt(caption:PaperDocumentMedia.description(slot),name:"template-"+slot+".png",image:image)
+        }
     }
     static func render(_ note:Note,format:PaperNoteShareFormat,includeCover:Bool,dark:Bool)throws->PaperShareBundle{
         let withCover=includeCover && note.hideCover != true
@@ -5352,14 +5405,35 @@ private enum PaperNoteExport{
         var files:[(String,Data)]=[]
         let stickerText=note.stickers.isEmpty ? "":"\n\nStickers (artwork not embedded in text; choose PDF or PNG for images):\n"+note.stickers.map{"• "+$0.art.title}.joined(separator:"\n")
         let stickerMarkdown=note.stickers.isEmpty ? "":"\n\n## Stickers\n\nArtwork is not embedded in Markdown. Choose PDF or PNG for images.\n\n"+note.stickers.map{"- "+escape($0.art.title)}.joined(separator:"\n")
+        let details=templateDetails(note)
+        let detailText=details.isEmpty ? "":"\n\n"+details.joined(separator:"\n")
+        let art=(format == .text || format == .markdown) ? try templateArt(note,dark:dark):[]
+        var portableFiles:[String:Data]=[:],plainVisuals="",markdownVisuals=""
+        func addVisual(_ v:PaperVisual,_ role:String)throws{
+            let ext=v.record.sourceType.rawValue
+            let name="visual-"+v.record.sourceSha256+"."+ext
+            if let existing=portableFiles[name],existing != v.source{throw NotesError.invalidDocument}
+            portableFiles[name]=v.source
+            let label=v.record.alt.isEmpty ? role:v.record.alt
+            let state=v.record.frameCount>1 ? " (animated GIF)":""
+            plainVisuals+="\n"+role+": "+label+state+" ("+name+")"
+            markdownVisuals+="\n\n"+escape(role+state)+": !["+escape(label)+"]("+name+")"
+        }
+        if format == .text || format == .markdown{
+            for item in note.inlineVisuals ?? []{try addVisual(item.visual,"In-note image")}
+            if let v=note.paperVisual{try addVisual(v,"Writing paper")}
+            if withCover,let v=note.coverVisual{try addVisual(v,"Original cover")}
+        }
         switch format{
         case .text:
-            files.append((stem+".txt",Data((note.displayTitle+"\n\n"+plainShareNoteBody(note)+stickerText).utf8)))
+            files.append((stem+".txt",Data((note.displayTitle+"\n\n"+plainShareNoteBody(note)+detailText+stickerText+plainVisuals+art.map{"\nIllustration: "+$0.caption+" ("+$0.name+")"}.joined()).utf8)))
             if let coverImage,let bytes=coverImage.pngData(){files.append((stem+"-cover.png",bytes))}
         case .markdown:
             let coverFile="cover.png"
             let header=withCover ? "![Cover]("+coverFile.replacingOccurrences(of:" ",with:"%20")+")\n\n":""
-            let output="# "+escape(note.displayTitle)+"\n\n"+header+markdown(note)+stickerMarkdown
+            let meta=details.isEmpty ? "":"\n\n"+details.map{escape($0)}.joined(separator:"  \n")
+            let artLinks=art.map{"\n\n!["+escape($0.caption)+"]("+$0.name+")"}.joined()
+            let output="# "+escape(note.displayTitle)+"\n\n"+header+markdown(note)+meta+stickerMarkdown+artLinks+markdownVisuals
             files.append((stem+".md",Data(output.utf8)))
             if let coverImage,let data=coverImage.pngData(){files.append((coverFile,data))}
         case .pdf:
@@ -5367,7 +5441,16 @@ private enum PaperNoteExport{
         case .png:
             files.append((stem+".png",try png(note,cover:coverImage,dark:dark)))
         }
-        if withCover && (format == .text || format == .markdown) && files.count != 2{throw NotesError.invalidMetadata}
+        if withCover && (format == .text || format == .markdown){
+            let expected=(format == .markdown ? "cover.png":stem+"-cover.png")
+            guard files.contains(where:{$0.0==expected}) else{throw NotesError.invalidMetadata}
+        }
+        for item in art{
+            guard let bytes=item.image.pngData(),!bytes.isEmpty else{throw NotesError.invalidMetadata}
+            files.append((item.name,bytes))
+        }
+        for name in portableFiles.keys.sorted(){if let data=portableFiles[name]{files.append((name,data))}}
+        guard files.reduce(0,{$0+$1.1.count})<=64*1024*1024 else{throw NotesError.invalidMetadata}
         return try PaperExportLocal.make(files)
     }
     private static func escape(_ text:String)->String{
@@ -5436,9 +5519,89 @@ private enum PaperNoteExport{
             attachment.bounds=CGRect(x:0,y:0,width:image.size.width*scale,height:image.size.height*scale)
             result.append(NSAttributedString(attachment:attachment));add("\n\n")
         }
-        if let cover{addImage(cover,width:160,height:177)}
+        if let cover{
+            if note.coverVisual != nil || PaperDocumentCoverGeometry.hasExplicit(custom:note.customCover,paperIndex:note.paperCoverIndex,
+                    artworkIndex:note.artworkIndex,hidden:note.hideCover==true){
+                // Same center-fit crop as the live document banner, at the
+                // actual 540-point TextKit content width on PDF/PNG. Keep
+                // the original full cover bytes for text/Markdown sidecars.
+                let width:CGFloat=540
+                let height=width/PaperDocumentCoverGeometry.widthToHeight
+                let size=CGSize(width:width,height:height)
+                guard let actual=PaperDocumentCoverGeometry.centerFillRect(source:cover.size,target:size) else{throw NotesError.invalidMetadata}
+                let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+                let banner=UIGraphicsImageRenderer(size:size,format:format).image{_ in cover.draw(in:actual)}
+                let attachment=NSTextAttachment()
+                attachment.image=banner;attachment.bounds=CGRect(origin:.zero,size:size)
+                result.append(NSAttributedString(attachment:attachment));add("\n\n")
+            }else{addImage(cover,width:160,height:177)}
+        }
         add(note.displayTitle+"\n",font:GrapseePaperTypography.uiFont(28,bold:true))
         add(note.updatedAt.formatted(date:.abbreviated,time:.shortened)+"\n\n",font:GrapseePaperTypography.uiFont(12.8),color:UIColor(p.secondary))
+        let chosen=note.inlineVisuals ?? []
+        var position:[String:Int]=[:],drawn=Set<String>()
+        if let m=note.templatePresentation,let r=m.fieldRanges(body:note.body){
+            for g in m.groups{
+                for f in g.fields{if let range=r[f.id]{position[f.id]=NSMaxRange(range)}}
+                if let final=g.fields.last.flatMap({r[$0.id]}){position[g.id]=NSMaxRange(final)}
+            }
+        }
+        func visual(_ item:PaperInlineVisual)throws{
+            guard let image=UIImage(data:item.visual.display) else{throw NotesError.invalidDocument}
+            addImage(image,width:500,height:360)
+            if item.visual.record.frameCount>1{add("Animation: still frame in this export.\n",font:GrapseePaperTypography.uiFont(12.8))}
+            drawn.insert(item.id)
+        }
+        if let model=note.templatePresentation,model.layoutAttached,let ranges=model.fieldRanges(body:note.body){
+            let accent=UIColor(paperDocumentAccent(model,p))
+            func placed(_ anchor:String,_ id:String)throws{
+                for item in chosen where item.anchorKind==anchor && item.anchorId==id && !drawn.contains(item.id){try visual(item)}
+            }
+            func authored(_ slot:String,_ size:CGFloat)throws{
+                guard !model.hiddenDefaultMedia.contains(slot) else{return}
+                guard let image=UIImage(named:PaperDocumentMedia.asset(slot,dark:dark)) else{throw NotesError.invalidMetadata}
+                addImage(image,width:size,height:size)
+            }
+            if model.templateId=="paper-daily-journal"{try authored("k8",60)}
+            if model.templateId=="paper-project-brief"{add("⚑\n",font:base,color:accent)}
+            for g in model.groups{
+                let style=PaperDocumentSectionStyle.resolve(g.kind)
+                let panel:[PaperDocumentSectionStyle]=[.actionLedger,.evidence,.ledger,.memory,.ideaCards,.questionBlocks,.comparison,.cornell]
+                let condensed=panel.contains(style)
+                let ruled:[PaperDocumentSectionStyle]=[.ruled,.reflection,.ledger,.actionLedger,.evidence,.metadata,.cornell]
+                if style == .book{
+                    for slot in PaperDocumentMedia.slots(model.templateId,group:g.key){try authored(slot,65)}
+                }
+                for f in g.fields{
+                    guard let r=ranges[f.id] else{throw NotesError.invalidDocument}
+                    let canonical=(note.body as NSString).substring(with:r)
+                    let task=f.kind=="task" ? RichTextCore.parseTaskLine(canonical):nil
+                    let prefix=task?.prefixLength ?? 0,visible=task?.text ?? canonical
+                    let size:CGFloat=f.kind=="heading" ? 18:15.3
+                    let color=f.kind=="heading" ? accent:ink
+                    let font=GrapseePaperTypography.uiFont(size,bold:f.kind=="heading")
+                    let start=result.length
+                    if style == .dayRail || style == .timeline{add("│  ",font:base,color:accent)}
+                    if style == .quote{add("│  ",font:base,color:accent)}
+                    if let task{add(task.checked ? "☑  ":"☐  ",font:font,color:color)}
+                    let rows=NotesRichDisplay.attributed(visible,runs:NotesRichDisplay.project(note.richRuns,onto:NSRange(location:r.location+prefix,length:visible.utf16.count)),font:font,ink:color,struck:task?.checked==true)
+                    result.append(rows);add("\n",font:font,color:color)
+                    let attrs=NSMutableParagraphStyle();attrs.paragraphSpacing=f.kind=="heading" ? 6:4;attrs.headIndent=condensed ? 12:0
+                    result.addAttribute(.paragraphStyle,value:attrs,range:NSRange(location:start,length:result.length-start))
+                    if ruled.contains(style) && f.kind != "heading"{add("────────────────────────\n",font:GrapseePaperTypography.uiFont(10),color:UIColor(p.divider))}
+                    try placed("field",f.id)
+                }
+                if style != .book{for slot in PaperDocumentMedia.slots(model.templateId,group:g.key) where slot != "k8"{try authored(slot,95)}}
+                if g.kind=="real-month-grid",let month=model.selectedMonth{
+                    add("Calendar month: "+month+"\n",font:GrapseePaperTypography.uiFont(13,bold:true))
+                    let completion=model.completedDates
+                    if !completion.isEmpty{add("Completed: "+completion.joined(separator:", ")+"\n",font:GrapseePaperTypography.uiFont(13))}
+                }
+                if g.kind=="editable-book-card",let value=model.ratings[g.id]{add("Rating: "+String(value)+" / 5\n",font:GrapseePaperTypography.uiFont(13,bold:true),color:accent)}
+                try placed("group",g.id);add("\n")
+            }
+            for item in chosen where !drawn.contains(item.id){try visual(item)}
+        }else{
         if note.richVersion==1{
             for line in expandedRichLines(note){
                 let task=note.kind == .checklist ? expandedTask(line.text):nil
@@ -5452,10 +5615,22 @@ private enum PaperNoteExport{
                 else if line.quoted{add("│  ")}
                 result.append(NotesRichDisplay.attributed(text,runs:runs,font:base,ink:ink,struck:task?.checked==true))
                 add("\n")
+                let end=line.start+line.text.utf16.count
+                for item in chosen where !drawn.contains(item.id){
+                    if let id=item.anchorId,let at=position[id],at<=end{try visual(item)}
+                }
             }
         }else{
             let imported=RichTextCore.importLegacy(note.body,kind:note.kind)
             result.append(NotesRichDisplay.attributed(imported.body,runs:imported.runs,font:base,ink:ink));add("\n")
+        }
+        for item in chosen where !drawn.contains(item.id){try visual(item)}
+        let details=templateDetails(note)
+        if !details.isEmpty{add("\n"+details.joined(separator:"\n")+"\n")}
+        for item in try templateArt(note,dark:dark){
+            add(item.caption+"\n",font:GrapseePaperTypography.uiFont(12.8),color:UIColor(p.secondary))
+            addImage(item.image,width:120,height:130)
+        }
         }
         if !note.stickers.isEmpty{
             // Every pixel comes from the actual portable embedded artworks.
@@ -5517,6 +5692,12 @@ private enum PaperNoteExport{
         let palette=GrapseePaperPalette(dark:dark)
         return UIColor(NotesPersonalizationUI.colors(note.themeIndex,dark:dark,paper:note.paperColor,pen:note.penColor)?.background ?? palette.background)
     }
+    private static func drawWritingPaper(_ v:PaperVisual?,in bounds:CGRect){
+        guard let v,let image=UIImage(data:v.display),let target=PaperDocumentCoverGeometry.centerFillRect(source:image.size,target:bounds.size),
+              let ctx=UIGraphicsGetCurrentContext() else{return}
+        ctx.saveGState();ctx.clip(to:bounds)
+        image.draw(in:target.offsetBy(dx:bounds.minX,dy:bounds.minY),blendMode:.normal,alpha:0.18);ctx.restoreGState()
+    }
     static func pdf(_ note:Note,cover:UIImage?,dark:Bool)throws->Data{
         let storage=NSTextStorage(attributedString:try document(note,cover:cover,dark:dark,splitStickerPages:true))
         let manager=NSLayoutManager();storage.addLayoutManager(manager)
@@ -5538,7 +5719,7 @@ private enum PaperNoteExport{
         let bg=background(note,dark:dark)
         let data=UIGraphicsPDFRenderer(bounds:bounds).pdfData{context in
             for range in pages{
-                context.beginPage();bg.setFill();context.cgContext.fill(bounds)
+                context.beginPage();bg.setFill();context.cgContext.fill(bounds);drawWritingPaper(note.paperVisual,in:bounds)
                 manager.drawBackground(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
                 manager.drawGlyphs(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
             }
@@ -5559,7 +5740,7 @@ private enum PaperNoteExport{
         let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
         let bg=background(note,dark:dark)
         let image=UIGraphicsImageRenderer(size:CGSize(width:width,height:height),format:format).image{context in
-            bg.setFill();context.cgContext.fill(CGRect(x:0,y:0,width:width,height:height))
+            let bounds=CGRect(x:0,y:0,width:width,height:height);bg.setFill();context.cgContext.fill(bounds);drawWritingPaper(note.paperVisual,in:bounds)
             manager.drawBackground(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
             manager.drawGlyphs(forGlyphRange:range,at:CGPoint(x:margin,y:margin))
         }
@@ -5982,6 +6163,12 @@ extension EnvironmentValues{
 private struct PaperDraftDeskPage:View{
     let notebook:FileNotesStore
     let close:()->Void
+    let openNote:(Note)->Void
+    let openFolder:(String)->Void
+    let openReminders:()->Void
+    let newNote:()->Void
+    let newCheck:()->Void
+    let newDrawing:()->Void
     @Environment(\.paperDraftDeskUI) private var context
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var textSize
@@ -6057,6 +6244,9 @@ private struct PaperDraftDeskPage:View{
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     draftTile
                         .frame(maxWidth:.infinity).id(RenderIdentity(request:request,owner:renderedOwner,role:.tile))
+                    PaperArtWidgetDesk(notebook:notebook,p:p,openNote:openNote,openFolder:openFolder,openReminders:openReminders,
+                        openDraft:{if let actual=visibleSnapshot,let action=tileAction?.0{perform(action,expected:actual,owner:renderedOwner,request:request)}},
+                        newNote:newNote,newCheck:newCheck,newDrawing:newDrawing,actualDraftWords:featuredMetrics?.words)
                     PaperCopy(value:"Configure",size:17,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                     previewPreference.id(RenderIdentity(request:request,owner:renderedOwner,role:.preview))
                     if checking{ProgressView("Checking saved drafts…").accessibilityIdentifier("paper-draft-desk-loading")}

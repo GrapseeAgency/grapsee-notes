@@ -196,6 +196,15 @@ internal fun String.takeCompleteGraphemes(maximumUtf16:Int):String {
 
 /** Stream genuine editor graphemes for the in-app draft desk. No giant
  * boundary array or partial user-visible prefix is needed for a count. */
+internal fun String.paperFirstGraphemes(limit:Int):String {
+    require(limit>=0);if(limit==0||isEmpty())return ""
+    var count=0;val m=extendedGrapheme.matcher(this)
+    while(m.find()){
+        val end=m.end();if(end!=length&&indicConjunctBoundary(this,end))continue
+        if(++count==limit)return if(end==length)this else substring(0,end)
+    }
+    return this
+}
 internal fun richGraphemeDeskSummary(text:String,previewLimit:Int):Pair<Int,Int>{
     require(previewLimit>=0)
     var count=0;var previewEnd=0

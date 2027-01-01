@@ -79,8 +79,30 @@ final class PaperBatchBJourneyUITests:XCTestCase {
         XCTAssertTrue(item.isHittable && item.isEnabled,id);item.tap();return item
     }
     private func action(_ id:String){target(id);tap(id)}
-    private func input(_ id:String,_ value:String){
-        tap(id);let field=el(id)
+    private func input(_ id:String,_ value:String,compactTagKeyboardReady:Bool=false){
+        tap(id)
+        let field=compactTagKeyboardReady ? app.textFields.matching(identifier:id).firstMatch : el(id)
+        if compactTagKeyboardReady{
+            // One actual tap above; wait for the real native keyboard and the
+            // unique enabled field inside its current Create tag owner. Do not
+            // synthesize another tap or assume that AX visibility proves focus.
+            let ready=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+                guard self.app.state == .runningForeground,self.app.keyboards.firstMatch.exists else{return false}
+                let forms=self.app.otherElements.matching(identifier:"paper-tag-form")
+                let matches=self.app.textFields.matching(identifier:id)
+                guard forms.count==1,matches.count==1 else{return false}
+                let form=forms.firstMatch
+                let ownedFields=form.descendants(matching:.textField).matching(identifier:id)
+                let current=matches.firstMatch
+                guard ownedFields.count==1,current.label=="Tag name",current.isEnabled,
+                      current.frame==ownedFields.firstMatch.frame,
+                      current.frame.width>=43.99,current.frame.height>=43.99,
+                      self.full(current,inside:form.frame) else{return false}
+                return form.staticTexts["Create tag"].firstMatch.exists
+            }),object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:25),.completed,
+                           "Actual compact Create tag field and native keyboard must be ready after its one real tap")
+        }
         field.typeText(value);XCTAssertEqual(field.value as? String,value)
         // Actual native keyboard Done/Search submit, not a fake replacement.
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10))
@@ -497,7 +519,7 @@ final class PaperBatchBJourneyUITests:XCTestCase {
         return try XCTUnwrap(nil as String?,"Actual saved Tags root/form absence/unique row: "+observed)
     }
     func testNativePaperCompactAccessibility()throws{
-        tagsRoot();action("paper-tags-create");wait("paper-tag-form");input("paper-tag-name","Compact tag")
+        tagsRoot();action("paper-tags-create");wait("paper-tag-form");input("paper-tag-name","Compact tag",compactTagKeyboardReady:true)
         action("paper-tag-colour-6");action("paper-tag-save")
         let identifier=try actualSavedTagRoute("Compact tag",count:0)
         target(identifier);XCTAssertEqual(el(identifier).label,"Compact tag, 0")

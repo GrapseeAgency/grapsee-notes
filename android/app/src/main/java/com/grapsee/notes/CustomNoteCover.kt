@@ -91,15 +91,15 @@ internal fun readCustomCover(row:JSONObject):CustomNoteCover? {
  * exclusive. No candidate is committed until the user presses Apply. */
 fun Draft.withCover(index:Int?,custom:CustomNoteCover?):Draft? {
     if(!validNoteAppearance(index,themeIndex,paperColor,penColor,custom))return null
-    return copy(artIndex=index,customCover=custom,paperCoverIndex=null,hideCover=null)
+    return copy(artIndex=index,customCover=custom,paperCoverIndex=null,hideCover=null,documentVisuals=documentVisuals.copy(cover=null))
 }
 
 /** Explicit Paper choice; other explicit covers are cleared only on Apply. */
 fun Draft.withPaperCover(index:Int?):Draft? {
     if(!validNoteAppearance(null,themeIndex,paperColor,penColor,null,index))return null
-    return copy(artIndex=null,customCover=null,paperCoverIndex=index,hideCover=null)
+    return copy(artIndex=null,customCover=null,paperCoverIndex=index,hideCover=null,documentVisuals=documentVisuals.copy(cover=null))
 }
 
 /** Remove means genuinely no artwork, not the automatic decorative cover. */
-fun Draft.withoutCover():Draft?=copy(artIndex=null,customCover=null,paperCoverIndex=null,hideCover=true)
+fun Draft.withoutCover():Draft?=copy(artIndex=null,customCover=null,paperCoverIndex=null,hideCover=true,documentVisuals=documentVisuals.copy(cover=null))
 fun Draft.withHiddenCover(hidden:Boolean=true):Draft?=if(hidden)withoutCover()else withCover(null,null)

@@ -73,14 +73,14 @@ internal class ActiveDraftRecoveryStore(
         val o=strictLocalJsonObject(bytes)
         val keys=setOf("version","sessionId","sequence","draft","explicitBaseFingerprint","mediaBaseToken")
         val version=o.get("version") as? Int?:throw InvalidNotebook()
-        if(version !in 1..2||o.keys().asSequence().toSet()!=(if(version==2)keys+"mediaBaseFingerprint" else keys))throw InvalidNotebook()
+        if(version !in 1..3||o.keys().asSequence().toSet()!=(if(version>=2)keys+"mediaBaseFingerprint" else keys))throw InvalidNotebook()
         fun text(k:String)=o.get(k) as? String?:throw InvalidNotebook()
         fun optional(k:String)=if(o.isNull(k))null else text(k)
         val sequence=when(val n=o.get("sequence")){is Int->n.toLong();is Long->n;else->throw InvalidNotebook()}
         val (draft,ticket)=DraftCheckpointCodec.decodeDraftObject(o.get("draft") as? JSONObject?:throw InvalidNotebook())
-        if(ticket!=null)throw InvalidNotebook()
+        if(ticket!=null||(version==3)!=(draft.checklistRows!=null||draft.original?.checklistRows!=null))throw InvalidNotebook()
         return ActiveDraftRecovery(text("sessionId"),sequence,draft,optional("explicitBaseFingerprint"),optional("mediaBaseToken"),
-            if(version==2)optional("mediaBaseFingerprint")else null).also{validate(it,allowLegacyIncomplete=version==1)}
+            if(version>=2)optional("mediaBaseFingerprint")else null).also{validate(it,allowLegacyIncomplete=version==1)}
     }
     private fun readLocked():ActiveDraftRecovery?=readLocalRegularFile(path,maximumBytes)?.let(::decode)
     fun load():ActiveDraftRecovery?=synchronized(lock){readLocked()}
@@ -110,7 +110,7 @@ internal class ActiveDraftRecoveryStore(
     private fun replaceLocked(value:ActiveDraftRecovery) {
         validate(value)
         preflight(value.draft)
-        val encoded=JSONObject().put("version",2).put("sessionId",value.sessionId).put("sequence",value.sequence)
+        val encoded=JSONObject().put("version",if(value.draft.checklistRows!=null||value.draft.original?.checklistRows!=null)3 else 2).put("sessionId",value.sessionId).put("sequence",value.sequence)
             .put("draft",DraftCheckpointCodec.encodeDraftObject(value.draft))
             .put("explicitBaseFingerprint",value.explicitBaseFingerprint?:JSONObject.NULL)
             .put("mediaBaseToken",value.mediaBaseToken?:JSONObject.NULL)

@@ -149,7 +149,9 @@ enum EditorMedia {
     // frame and encode a new metadata-free bounded PNG. No source URL, name,
     // EXIF or external photo access is retained in the note.
     static func readCover(_ url:URL)throws->NoteCoverImage {
-        let bytes=try readSelectedBytes(url)
+        return try coverThumbnail(try readSelectedBytes(url))
+    }
+    static func coverThumbnail(_ bytes:Data)throws->NoteCoverImage{
         guard let source=CGImageSourceCreateWithData(bytes as CFData,
                 [kCGImageSourceShouldCache:false] as CFDictionary),
               CGImageSourceGetCount(source)>0,
@@ -177,7 +179,7 @@ enum EditorMedia {
     }
 }
 
-private enum EditorFilePurpose:Equatable {case file,image,cover}
+private enum EditorFilePurpose:Equatable {case file,image,cover,originalCover}
 private struct EditorFileRequest: Identifiable {
     let id=UUID()
     let purpose:EditorFilePurpose
@@ -307,6 +309,7 @@ struct EditorHost: View {
     @State private var errorText = ""
     @State private var fileRequest: EditorFileRequest?
     @State private var customCoverCandidate:NoteCoverImage?
+    @State private var originalCoverCandidate:PaperVisual?
     @State private var pendingCoverCandidate:NoteCoverImage?
     @State private var importingCover=false
     @State private var checkpointBusy=false
@@ -364,7 +367,7 @@ struct EditorHost: View {
             onSave: save, onSaveDraft: saveDraft, onCancel: cancel, onDelete: { confirmation = .delete },
             onAttach: { openFiles(imageOnly:false) }, onImage: { openFiles(imageOnly:true) },
             onScan: scan, onVoice: record, recording: voice.recording, mediaBusy:mediaBusy,saving:finishing,
-            customCoverCandidate:customCoverCandidate,onChooseCustomCover:{openFile(.cover)},
+            customCoverCandidate:customCoverCandidate,originalCoverCandidate:originalCoverCandidate,onChooseCustomCover:{keepOriginal in openFile(keepOriginal ? .originalCover:.cover)},
             onClearCustomCoverCandidate:clearCoverCandidate,
             onRemoveAttachment: { id in change { $0.attachments.removeAll { $0.id == id } } },
             onViewAttachment: preview, onUndo: { history.undo();recordActiveRecovery() }, onRedo: { history.redo();recordActiveRecovery() },
@@ -582,7 +585,7 @@ struct EditorHost: View {
             copy.title=current.title;copy.body=current.body;copy.artworkIndex=current.artworkIndex;copy.paperCoverIndex=current.paperCoverIndex;copy.hideCover=current.hideCover;copy.checklistDueAt=current.checklistDueAt;copy.customCover=current.customCover;copy.themeIndex=current.themeIndex;copy.paperColor=current.paperColor;copy.penColor=current.penColor
             copy.richVersion=current.richVersion;copy.richRuns=current.richRuns;copy.typingStyles=current.typingStyles;copy.legacyTextSource=current.effectiveLegacySource
             copy.tags=current.tags;copy.pinned=current.pinned;copy.favorite=current.favorite;copy.archived=current.archived;copy.attachments=current.attachments
-            copy.stickers=current.stickers
+            copy.stickers=current.stickers;copy.templatePresentation=current.templatePresentation;copy.checklistRows=current.checklistRows?.copied(owner:copy.id);copy.inlineVisuals=current.inlineVisuals;copy.coverVisual=current.coverVisual;copy.paperVisual=current.paperVisual
             saveCopyFallback=history
             history=EditorHistory(copy);finishing=false;save()
         }
@@ -602,7 +605,7 @@ struct EditorHost: View {
         guard !checkpointBusy else{confirmation = .mediaPending;return}
         voice.cancel(); preparingPreviewID=nil;activeFileID=nil;activeFileCheckpointID=nil;filePresentationPending=false
         readingFile=false;fileRequest=nil;activeScannerID=nil;scannerResultHandled=false;showScanner=false
-        importingCover=false;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil
+        importingCover=false;originalCoverCandidate=nil;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil
         let draftID=history.current.id
         let staged:PaperReminder?=try? reminderService?.staged(draftID:draftID)
         finish("Discarding draft…",afterJournal:{
@@ -687,7 +690,7 @@ struct EditorHost: View {
         }
     }
     private func clearCoverCandidate(){
-        customCoverCandidate=nil;pendingCoverCandidate=nil
+        originalCoverCandidate=nil;customCoverCandidate=nil;pendingCoverCandidate=nil
         let previewID=coverPreviewCheckpointID
         coverPreviewCheckpointID=nil
         if let previewID{finishMediaHandoff(expectedID:previewID)}
@@ -724,9 +727,9 @@ struct EditorHost: View {
     private func openFiles(imageOnly:Bool) {openFile(imageOnly ? .image:.file)}
     private func openFile(_ purpose:EditorFilePurpose) {
         guard !mediaBusy,!finishing else{return}
-        let kind:EditorMediaHandoff=purpose == .cover ? .cover:purpose == .image ? .image:.file
+        let kind:EditorMediaHandoff=(purpose == .cover || purpose == .originalCover) ? .cover:purpose == .image ? .image:.file
         beginMediaHandoff(kind){checkpointID in
-            if purpose == .cover{customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil}
+            if purpose == .cover || purpose == .originalCover{originalCoverCandidate=nil;customCoverCandidate=nil;pendingCoverCandidate=nil;coverPreviewCheckpointID=nil}
             let request=EditorFileRequest(purpose:purpose,checkpointID:checkpointID)
             activeFileID=request.id;activeFileCheckpointID=checkpointID
             filePresentationPending=true;fileRequest=request
@@ -749,10 +752,18 @@ struct EditorHost: View {
         guard activeFileID==request.id,fileRequest?.id==request.id else{return}
         fileRequest=nil
         guard let url else{finishMediaHandoff(expectedID:request.checkpointID);return}
-        readingFile=true;importingCover=request.purpose == .cover
+        readingFile=true;importingCover=(request.purpose == .cover || request.purpose == .originalCover)
         Task {
             do {
-                if request.purpose == .cover {
+                if request.purpose == .originalCover{
+                    let pair=try await Task.detached(priority:.userInitiated){()throws->(PaperVisual,NoteCoverImage) in
+                        let file=try EditorMedia.readSelected(url,sourceKind:.image)
+                        let visual=try PaperPortableMediaImport.make(data:file.data,name:file.name)
+                        return(visual,try EditorMedia.coverThumbnail(visual.display))
+                    }.value
+                    guard activeFileID==request.id,active else{return}
+                    originalCoverCandidate=pair.0;pendingCoverCandidate=pair.1
+                }else if request.purpose == .cover {
                     let image=try await Task.detached(priority:.userInitiated){try EditorMedia.readCover(url)}.value
                     guard activeFileID==request.id,active else{return}
                     pendingCoverCandidate=image

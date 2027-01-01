@@ -76,7 +76,7 @@ internal fun draftDeskVisibleBody(draft:Draft):String=if(draft.rich&&draft.check
 /** Native word segmentation, counting only Unicode word-like spans with
  * letters or numbers. Standalone emoji/punctuation are not words. Native
  * dictionaries can legitimately segment ambiguous languages differently. */
-private fun actualDeskWordCount(text:String):Int{
+internal fun actualDeskWordCount(text:String):Int{
     val native=java.text.BreakIterator.getWordInstance(java.util.Locale.ROOT)
     native.setText(text)
     var count=0;var start=native.first();var end=native.next()

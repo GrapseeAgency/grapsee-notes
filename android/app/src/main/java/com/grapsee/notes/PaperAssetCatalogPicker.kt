@@ -56,7 +56,12 @@ internal sealed interface PaperAssetSelection {
 private sealed interface PaperAssetCatalogRead {
     data object Loading:PaperAssetCatalogRead
     data class Failed(val message:String):PaperAssetCatalogRead
-    class Ready(val store:PaperAssetCatalogStore,val snapshot:PaperAssetCatalogSnapshot):PaperAssetCatalogRead
+    class Ready(val store:PaperAssetCatalogStore,val snapshot:PaperAssetCatalogSnapshot):PaperAssetCatalogRead {
+        // Ready instances are built while opening/refreshing the store on IO.
+        val categoriesByRole = listOf("sticker","folder","cover").associateWith { role ->
+            snapshot.items.asSequence().filter { role in it.roles }.map { it.category }.distinct().sorted().toList()
+        }
+    }
 }
 private val paperCatalogPreviewLanes=Semaphore(2)
 private sealed interface PaperCatalogPreview {data object Loading:PaperCatalogPreview;data object Failed:PaperCatalogPreview;data class Ready(val bitmap:ImageBitmap):PaperCatalogPreview}
@@ -212,8 +217,25 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
             }
         }else diagnostic?.record(request,if(uri==null)"RESULT_CANCELLED"else"RESULT_REJECTED_OWNER")
     }
+    // Selection and Apply consume the exact ranked result that the user saw;
+    // never recheck via literal substring matching (which drops alias hits).
+    val searchOwner=read as? PaperAssetCatalogRead.Ready
+    val currentQuery=query;val currentCategory=category;val currentEpoch=viewEpoch
+    val matches=remember(searchOwner,role,currentQuery,currentCategory,currentEpoch,packsOpen){
+        mutableStateOf<Pair<List<PaperAssetEntry>,Map<String,PaperAssetEntry>>?>(null)
+    }
+    LaunchedEffect(matches){
+        if(searchOwner!=null&&!packsOpen){
+            val computed=withContext(Dispatchers.Default){
+                val found=searchOwner.snapshot.search(currentQuery,role,currentCategory)
+                found to found.associateBy{it.id}
+            }
+            if(isCurrent(searchOwner)&&currentEpoch==viewEpoch&&currentQuery==query&&currentCategory==category&&!packsOpen)matches.value=computed
+        }
+    }
+    fun exactResult(entry:PaperAssetEntry)=matches.value?.second?.get(entry.id)==entry
     fun choose(ready:PaperAssetCatalogRead.Ready,entry:PaperAssetEntry,shownEpoch:Long){
-        if(!canBrowse(ready,shownEpoch)||packsOpen||selectedEntry!=entry||selectedEpoch!=shownEpoch||entry !in ready.snapshot.items||role !in entry.roles||category?.let{it!=entry.category}==true||!entry.matches(query))return
+        if(!canBrowse(ready,shownEpoch)||packsOpen||selectedEntry!=entry||selectedEpoch!=shownEpoch||!exactResult(entry)||role !in entry.roles||category?.let{it!=entry.category}==true)return
         busy="Opening ${entry.title}…";status=null
         scope.launch{
             try{
@@ -248,15 +270,13 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
                     state.snapshot.packs.forEach{pack->PaperAssetPackRow(pack,p,canBrowse(state,shownEpoch)&&packsOpen){if(canBrowse(state,shownEpoch)&&packsOpen&&pack.installed&&!pack.bundled)remove=state to pack}}
                 }
             }else{
-                val entries=remember(state,role){state.snapshot.search(role=role)};val categories=remember(entries){entries.map{it.category}.distinct().sorted()}
+                val categories=state.categoriesByRole[role].orEmpty()
                 PaperInputField(p,query,{if(isCurrent(state)&&shownPage==pageEpoch&&!packsOpen&&busy==null&&pickerOwner==null&&remove==null&&query!=it){query=it;viewEpoch++}},"Search artwork","paper-asset-search","Search",Modifier.padding(horizontal=22.dp),enabled=canBrowse(state,shownEpoch)&&!packsOpen)
                 LazyRow(Modifier.fillMaxWidth().padding(vertical=8.dp),contentPadding=PaddingValues(horizontal=22.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     item{PaperAssetCategoryChip(p,"All",category==null,"paper-asset-category-all",canBrowse(state,shownEpoch)){if(canBrowse(state,shownEpoch)&&!packsOpen&&category!=null){category=null;viewEpoch++}}}
                     items(categories,key={it}){c->PaperAssetCategoryChip(p,assetCategoryTitle(c),category==c,"paper-asset-category-$c",canBrowse(state,shownEpoch)){if(canBrowse(state,shownEpoch)&&!packsOpen&&category!=c){category=c;viewEpoch++}}}
                 }
-                val result=remember(state,category,query){mutableStateOf<List<PaperAssetEntry>?>(null)}
-                LaunchedEffect(state,category,query){result.value=withContext(Dispatchers.Default){state.snapshot.search(query,role,category)}}
-                val filtered=result.value
+                val filtered=matches.value?.first
                 if(filtered==null)Column(Modifier.weight(1f).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){CircularProgressIndicator(color=p.action);PaperText("Finding artwork…",p,13f)}
                 else{
                 PaperText("${filtered.size} available ${if(filtered.size==1)"artwork"else"artworks"}",p,12.5f,color=p.secondary,modifier=Modifier.padding(horizontal=22.dp))
@@ -266,7 +286,7 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
                     items(filtered,key={it.id}){entry->
                         val chosen=selectedEpoch==shownEpoch&&selectedEntry==entry
                         Column(Modifier.fillMaxWidth().heightIn(min=112.dp).clip(RoundedCornerShape(12.dp)).background(if(chosen)p.tint else p.surface).border(if(chosen)2.dp else 1.dp,if(chosen)p.action else p.divider,RoundedCornerShape(12.dp))
-                            .testTag("paper-asset-item-${entry.id}").semantics{selected=chosen}.clickable(enabled=canBrowse(state,shownEpoch),role=Role.Button){if(canBrowse(state,shownEpoch)&&!packsOpen&&entry.matches(query)&&category?.let{it!=entry.category}!=true){selectedEntry=entry;selectedEpoch=shownEpoch}}.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            .testTag("paper-asset-item-${entry.id}").semantics{selected=chosen}.clickable(enabled=canBrowse(state,shownEpoch),role=Role.Button){if(canBrowse(state,shownEpoch)&&!packsOpen&&exactResult(entry)&&category?.let{it!=entry.category}!=true){selectedEntry=entry;selectedEpoch=shownEpoch}}.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
                             PaperCatalogArt(state.store,entry,p,Modifier.fillMaxWidth().aspectRatio(1f));Spacer(Modifier.height(4.dp));PaperText(entry.title,p,13f,true,maxLines=3)
                             if(chosen)PaperText("Selected",p,12f,true,color=p.action)
                         }
@@ -277,7 +297,7 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
         }
         val ready=read as? PaperAssetCatalogRead.Ready
         if(!packsOpen&&ready!=null){
-            val selected=selectedEntry?.takeIf{selectedEpoch==shownEpoch&&it in ready.snapshot.items&&role in it.roles&&it.matches(query)&&category?.let{c->c!=it.category}!=true}
+            val selected=selectedEntry?.takeIf{selectedEpoch==shownEpoch&&exactResult(it)&&role in it.roles&&category?.let{c->c!=it.category}!=true}
             Column(Modifier.fillMaxWidth().padding(horizontal=22.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 selected?.let{PaperText(it.title,p,13f,true,maxLines=2)}
                 val confirm:@Composable ()->Unit={PaperPrimary(p,if(role=="sticker")"Insert sticker"else"Use artwork","paper-asset-confirm-selection",selected!=null&&canBrowse(ready,shownEpoch),icon="Check"){

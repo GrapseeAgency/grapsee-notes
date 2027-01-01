@@ -1187,6 +1187,7 @@ private struct PaperAdvancedSliderScale{
     let title:String
     let id:String
     let tint:UIColor
+    var readingOverride:((Double)->String)?=nil
     @Environment(\.isEnabled) private var enabled
 
     fileprivate struct Configuration{
@@ -1194,7 +1195,10 @@ private struct PaperAdvancedSliderScale{
         let mapping:PaperAdvancedSliderScale
         let scale:Double
         let suffix:String
-        func reading(_ value:Double)->String{PaperAdvancedSliderScale.reading(value,scale:scale,suffix:suffix)}
+        let readingOverride:((Double)->String)?
+        func reading(_ value:Double)->String{
+            readingOverride?(value) ?? PaperAdvancedSliderScale.reading(value,scale:scale,suffix:suffix)
+        }
     }
     @MainActor final class Coordinator:NSObject{
         private var current:Configuration?
@@ -1255,7 +1259,7 @@ private struct PaperAdvancedSliderScale{
         }else{slider.isEnabled=true}
         slider.tintColor=tint;slider.minimumTrackTintColor=tint
         slider.accessibilityIdentifier=id;slider.accessibilityLabel=title
-        context.coordinator.configure(Configuration(binding:$value,mapping:mapping,scale:scale,suffix:suffix),slider:slider)
+        context.coordinator.configure(Configuration(binding:$value,mapping:mapping,scale:scale,suffix:suffix,readingOverride:readingOverride),slider:slider)
     }
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:PaperAdvancedNativeSlider,context:Context)->CGSize?{
         let intrinsic=uiView.intrinsicContentSize.width
@@ -1270,6 +1274,25 @@ private struct PaperAdvancedSliderScale{
     }
 }
 
+// Only the four independently measured Effects adjustments call this
+// native control. Preserve their existing exact signed display formatting,
+// while G's four original native sliders keep the default integer reading.
+@MainActor func paperNativeEffectAdjustmentSlider(value:Binding<Double>,range:ClosedRange<Double>,step:Double,title:String,id:String,tint:UIColor,reading:@escaping(Double)->String)->some View{
+    PaperAdvancedNativeSliderControl(value:value,range:range,step:step,scale:1,suffix:"",title:title,id:id,tint:tint,readingOverride:reading)
+        .frame(minHeight:44)
+}
+
+// A measured native slider captures its actual rendered scope. A fresh
+// incarnation rejects an old callback even if the same source is selected
+// again. The live view must also recheck its current scope before writing.
+struct PaperMeasuredSliderLease<Scope:Equatable>:Equatable{
+    let incarnation:UUID
+    let scope:Scope
+    func permits(_ current:Scope,incarnation:UUID,active:Bool)->Bool{
+        active && self.incarnation==incarnation && scope==current
+    }
+}
+
 struct PaperAdvancedSlider:View{
     let title:String
     @Binding var value:Double
@@ -1278,6 +1301,7 @@ struct PaperAdvancedSlider:View{
     var scale:Double=100
     var suffix:String="%"
     let id:String
+    var renderedNativeOwner:UUID?=nil
     @Environment(\.colorScheme) private var scheme
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var reading:String{"\(Int((value*scale).rounded()))"+suffix}
@@ -1293,6 +1317,14 @@ struct PaperAdvancedSlider:View{
             if measuredNativeTarget{
                 PaperAdvancedNativeSliderControl(value:$value,range:range,step:step,scale:scale,suffix:suffix,title:title,id:id,tint:UIColor(p.primaryFill))
                     .frame(minHeight:44)
+            }else if let renderedNativeOwner,[
+                "advanced-brush-size","advanced-brush-opacity","advanced-brush-property-spacing",
+                "advanced-brush-property-smoothing","paper-brush-taper","advanced-typography-size"
+            ].contains(id){
+                // These six actual measured targets alone use an owner-bound
+                // native instance; cancellation/dismantle never retargets it.
+                PaperAdvancedNativeSliderControl(value:$value,range:range,step:step,scale:scale,suffix:suffix,title:title,id:id,tint:UIColor(p.primaryFill))
+                    .frame(minHeight:44).id(renderedNativeOwner)
             }else{
                 Slider(value:$value,in:range,step:step).tint(p.primaryFill).frame(minHeight:44)
                     .accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)

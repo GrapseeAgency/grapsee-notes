@@ -1,0 +1,302 @@
+{
+  "invalid": [
+    {
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ]
+    },
+    {
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ]
+    },
+    {
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ]
+    },
+    {
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "createdAt": 1798790400000,
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ]
+    },
+    {
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "rows": [
+        {
+          "createdAt": 1798790400000,
+          "createdDay": "2027-02-30",
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        }
+      ]
+    },
+    {
+      "body": "\\- [ ] literal",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        }
+      ]
+    },
+    {
+      "body": "1. [ ] numbered\n- [ ] Same",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "identitySHA": null,
+      "name": "legacy_untracked",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "1a7a91fe4d52d6769d20ca7742b93ce5db1f6fe91b172f12f9206b906c64214d",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n3417b23c3f3474b394b003a90067e049dfac8dd1f60604a9898ed0516ab6f4ef\nchecklist\n1",
+      "rows": null,
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "identitySHA": "d7bea6c9558fa5c8af0d3761f25a8555d98f2368e9f7349d8294b237dd8c2b5a",
+      "name": "explicit_bind_no_history",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "1a3cb1a8d4fdfc46e0ffe63db0bf5e4e1ae226fb462fa0ec80db13ef3e45a44d",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n3417b23c3f3474b394b003a90067e049dfac8dd1f60604a9898ed0516ab6f4ef\nchecklist\n1\nordinary-rows-v1\nd7bea6c9558fa5c8af0d3761f25a8555d98f2368e9f7349d8294b237dd8c2b5a",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "identitySHA": "37730082426e774c425cf1f2060859d80e79e88397c74168fac4c962f0b3a3d2",
+      "name": "explicit_move_duplicate_text",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "34a2864e46759de1beda8ed8b73310ed345cee50e8f208a7b028053cdaea6dac",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n3417b23c3f3474b394b003a90067e049dfac8dd1f60604a9898ed0516ab6f4ef\nchecklist\n1\nordinary-rows-v1\n37730082426e774c425cf1f2060859d80e79e88397c74168fac4c962f0b3a3d2",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "identitySHA": "14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "name": "toggle_first_actual_UUID",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "0bea759a7f3e0152e3add39f8a6a671aee1661b2558490f44b43698554afa13f",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n87311e7c060e754c94c0dc65323397dbcf74af86d429df15f6679e88781a4eab\nchecklist\n1\nordinary-rows-v1\n14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [ ] Same\nIntro\n- [ ] Same",
+      "identitySHA": "37730082426e774c425cf1f2060859d80e79e88397c74168fac4c962f0b3a3d2",
+      "name": "undo_toggle_exact",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "34a2864e46759de1beda8ed8b73310ed345cee50e8f208a7b028053cdaea6dac",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n3417b23c3f3474b394b003a90067e049dfac8dd1f60604a9898ed0516ab6f4ef\nchecklist\n1\nordinary-rows-v1\n37730082426e774c425cf1f2060859d80e79e88397c74168fac4c962f0b3a3d2",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "identitySHA": "14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "name": "redo_toggle_exact",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "0bea759a7f3e0152e3add39f8a6a671aee1661b2558490f44b43698554afa13f",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n87311e7c060e754c94c0dc65323397dbcf74af86d429df15f6679e88781a4eab\nchecklist\n1\nordinary-rows-v1\n14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "Intro\n- [ ] Same",
+      "identitySHA": "17f67b40bde97a79abbdfa87c4b47018646d666ffe4ab6ada5b06d1e103de37f",
+      "name": "delete_first_actual_UUID",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "f4a49f1085d596d67859ed55a08af22c536c19f8f73660e089b05f1eee132af0",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\nb5c18565e46ac894d21ad356e45a027232d8e33c5ce615d59d12a704c4969347\nchecklist\n1\nordinary-rows-v1\n17f67b40bde97a79abbdfa87c4b47018646d666ffe4ab6ada5b06d1e103de37f",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same\n- [ ] New",
+      "identitySHA": "1029e1e1367509f049170d792f7a219cbd3522bd1ff1fd432aa0dca2c0578a07",
+      "name": "append_new",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "3563986fcff1acde3a1e90ca06d08721d9e491b9c53a5ed2eccdc3e0fdc78bdf",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\nd1f977de26d273400da7b75cacb226b6c959264c2fc5360c290ad47ea7fce3b9\nchecklist\n1\nordinary-rows-v1\n1029e1e1367509f049170d792f7a219cbd3522bd1ff1fd432aa0dca2c0578a07",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        },
+        {
+          "createdAt": 1798790400000,
+          "createdDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000067"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 0,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "identitySHA": "14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "name": "trash_inactive",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "533f7909f082550e8279fbef422849fa60e1166bae2df765e9cda935e1db7011",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n87311e7c060e754c94c0dc65323397dbcf74af86d429df15f6679e88781a4eab\nchecklist\n0\nordinary-rows-v1\n14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "identitySHA": "14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "name": "restore_trash_same_owner",
+      "note": "00000000-0000-0000-0000-000000000141",
+      "revision": "0bea759a7f3e0152e3add39f8a6a671aee1661b2558490f44b43698554afa13f",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000141\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n87311e7c060e754c94c0dc65323397dbcf74af86d429df15f6679e88781a4eab\nchecklist\n1\nordinary-rows-v1\n14c359e534405554b05893b6113d569cc57bd8dc22f9c4592e88173323bc3d17",
+      "rows": [
+        {
+          "completedAt": 1798790400000,
+          "completedDay": "2027-01-01",
+          "id": "00000000-0000-0000-0000-000000000066"
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000065"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    },
+    {
+      "active": 1,
+      "at": 1798790400000,
+      "body": "- [x] Same\nIntro\n- [ ] Same",
+      "identitySHA": "51b2e7ff75cc248d0c2d6b5f23e18cc3305e3e7c45622940980fb7635bf4d62d",
+      "name": "copy_new_owner_no_timestamps",
+      "note": "00000000-0000-0000-0000-000000000142",
+      "revision": "49833979d3bba344f1f4231df07fef0e18b2bdacef290ee0b229b089d3d65cf7",
+      "revisionPreimage": "desk-note-v1\n00000000-0000-0000-0000-000000000142\n1798790400000\nc8964a06ba59d31a99fea3d4e7769f3e9d037388a1af9e9aa3fcfa3a1dd3f256\n87311e7c060e754c94c0dc65323397dbcf74af86d429df15f6679e88781a4eab\nchecklist\n1\nordinary-rows-v1\n51b2e7ff75cc248d0c2d6b5f23e18cc3305e3e7c45622940980fb7635bf4d62d",
+      "rows": [
+        {
+          "id": "00000000-0000-0000-0000-000000000069"
+        },
+        {
+          "id": "00000000-0000-0000-0000-00000000006a"
+        }
+      ],
+      "title": "Two equal rows বাংলা"
+    }
+  ],
+  "version": 1
+}

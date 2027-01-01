@@ -825,6 +825,93 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         assetAction("paper-cover-back");wait("note-title");saveEditor()
         proof("authentic-cover-folder-functional","Actual native Folder artwork exact selected ID, separate picker/outer Cancel and Apply, glyph13 after durable process reopen and explicit art removal. Genuine source cover pending/Cancel, exact one Undo/Redo, durable native reader and explicit hidden-cover persist; original mixed writing/tasks retained. Actual independent original portable art bytes and untouched records required.")
     }
+    // The new actual selected-document banner is a distinct product behavior
+    // from the old 08/09A references that omitted an explicit saved cover.
+    // Keep canonical cases unchanged and capture this native supplement.
+    private func actualDocumentCoverBanner(_ expected:String,editing:Bool){
+        let id=editing ? "editor-selected-cover":"detail-note-cover"
+        let titleID=editing ? "note-title":"detail-title-resting"
+        let cover=assetUnique(id)
+        assetReadOnlyVisible(cover)
+        let title=assetUnique(titleID)
+        XCTAssertEqual(cover.label,"Selected note cover")
+        XCTAssertEqual(cover.value as? String,expected)
+        XCTAssertTrue(cover.frame.width>=43.99 && cover.frame.height>=43.99)
+        XCTAssertLessThanOrEqual(cover.frame.maxY,title.frame.minY+0.5,"Actual full-width cover is before the real editable/read-only note title")
+        guard let available=primaryScroll(id) else{XCTFail("Actual current native document scroll owner");return}
+        let expectedWidth=min(available.width,editing ? 560:540)-44
+        XCTAssertEqual(cover.frame.width,expectedWidth,accuracy:1.0)
+        XCTAssertEqual(cover.frame.height,cover.frame.width*45/163,accuracy:1.0)
+        XCTAssertTrue(full(cover,inside:available,hit:editing))
+        if editing{
+            XCTAssertEqual(cover.elementType,.button)
+            XCTAssertTrue(cover.isEnabled&&cover.isHittable)
+        }
+    }
+    func testActualPaperSelectedCoverDocumentBanners(){
+        diagnosticScreen="selected-document-cover"
+        // Existing fixture has a real saved Paper cover, never hide it to
+        // match a reference created before full-width selected covers.
+        openProduct();actualDocumentCoverBanner("Paper artwork 6",editing:false)
+        assetStage("cover-crop0-original-reader","Original saved index5, genuine artwork-only document crop rather than chooser mock spine.")
+        edit();actualDocumentCoverBanner("Paper artwork 6",editing:true)
+        assetStage("cover-crop0-original-editor","Actual same source crop in populated editor.")
+        assetAction("editor-selected-cover")
+        XCTAssertTrue(el("editor-paper-artwork-5").isSelected)
+        assetAction("editor-paper-artwork-6");assetAction("editor-artwork-done");wait("note-title")
+        actualDocumentCoverBanner("Paper artwork 7",editing:true)
+        assetStage("cover-crop1-pending-editor","Actual index6 corresponding artwork-only crop selected in live document.")
+        assetAction("editor-selected-cover");XCTAssertTrue(el("editor-paper-artwork-6").isSelected)
+        assetAction("editor-paper-artwork-3")
+        XCTAssertTrue(el("editor-paper-artwork-3").isSelected)
+        assetAction("editor-artwork-done");wait("note-title")
+        actualDocumentCoverBanner("Paper artwork 4",editing:true)
+        assetStage("cover-p4-populated-editor","Actual selected Kingfisher source, full-width above native mixed writing title.")
+        saveEditor();assetRelaunch();openProduct()
+        actualDocumentCoverBanner("Paper artwork 4",editing:false)
+        assetStage("cover-p4-reopened-reader","Same real cover after genuine native process replacement.")
+        assetAction("detail-share");wait("paper-share-send")
+        XCTAssertEqual(el("paper-share-include-cover").value as? String,"1")
+        openActualShareSheet("pdf",label:"document-kingfisher")
+        openActualShareSheet("png",label:"document-kingfisher")
+        openActualShareSheet("txt",label:"document-kingfisher")
+        openActualShareSheet("md",label:"document-kingfisher")
+        assetAction("paper-share-back");wait("expanded-detail")
+        edit();actualDocumentCoverBanner("Paper artwork 4",editing:true)
+        assetAction("editor-selected-cover");assetAction("paper-cover-remove")
+        assetAction("paper-cover-back");wait("note-title")
+        actualDocumentCoverBanner("Paper artwork 4",editing:true)
+        assetAction("editor-selected-cover");assetAction("paper-cover-remove")
+        assetAction("editor-artwork-done");wait("note-title");absent("editor-selected-cover")
+        saveEditor();assetRelaunch();openProduct();absent("detail-note-cover")
+        assetStage("cover-p4-explicit-removal","No native banner after actual Remove/Save/relaunch; no placeholder.")
+
+        actualFolderNote(6,"Launch checklist");edit();assetOpenCover()
+        assetAction("editor-paper-artwork-0");assetAction("editor-artwork-done");wait("note-title")
+        actualDocumentCoverBanner("Paper artwork 1",editing:true)
+        assetStage("cover-p5-checklist-editor","Actual selected Sailing boat before the genuine Checklist title.")
+        saveEditor();assetRelaunch();actualFolderNote(6,"Launch checklist")
+        actualDocumentCoverBanner("Paper artwork 1",editing:false)
+        assetStage("cover-p5-checklist-reopened","Actual checklist source preserved and same selected banner after relaunch.")
+
+        home();assetAction("new-note");wait("note-title");absent("editor-selected-cover");assetOpenCover()
+        assetAction("editor-paper-artwork-0");assetAction("editor-artwork-done");wait("note-title")
+        actualDocumentCoverBanner("Paper artwork 1",editing:true)
+        assetStage("cover-p5-blank-editor","Actual selected cover visible before a new blank writer title.")
+        let title=assetUnique("note-title");title.tap();title.typeText("Disposable document cover QA")
+        assetEventually("Actual exact new document title"){title.value as? String=="Disposable document cover QA"}
+        let body=el("note-body");reveal(body);XCTAssertTrue(body.isHittable);body.tap();body.typeText("Actual cover banner writing")
+        assetEventually("Actual exact new document body"){(body.value as? String)?.contains("Actual cover banner writing")==true}
+        saveEditor();assetRelaunch();home()
+        assetAction("search-notes");assetInput("search-input","Disposable document cover QA",submit:true)
+        let rows=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","expanded-note-","Disposable document cover QA"))
+        assetEventually("Actual unique saved cover note"){rows.count==1&&rows.firstMatch.isHittable}
+        rows.firstMatch.tap();wait("expanded-detail")
+        XCTAssertEqual(el("detail-title-resting").label,"Disposable document cover QA")
+        actualDocumentCoverBanner("Paper artwork 1",editing:false)
+        assetStage("cover-p5-blank-reopened","Actual new saved note reopened with same explicitly selected cover.")
+        proof("selected-document-cover-functional","Real full-width selected cover on mixed writing, checklist, blank writer and persisted reader; actual same chosen source on relaunch, explicit Remove/Cancel and genuine chooser. Native originals and independent exact source/export crop required.")
+    }
     // Separate supplemental native cases. These are not canonical C screens
     // and are not part of the first authentic-artwork evidence matrix.
     private let extraFolderTitle="Catalogue research Cafe\u{0301} বসন্ত"

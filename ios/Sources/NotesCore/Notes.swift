@@ -299,6 +299,12 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     private var storedArchived: Bool? = nil
     private var storedTags: [String]? = nil
     private var storedAttachments: [NoteAttachment]? = nil
+    @SparseVisual var inlineVisuals:[PaperInlineVisual]? = nil
+    @SparseVisual var coverVisual:PaperVisual? = nil
+    @SparseVisual var paperVisual:PaperVisual? = nil
+    var hasVisuals:Bool{inlineVisuals != nil || coverVisual != nil || paperVisual != nil}
+    @SparsePaperTemplate var templatePresentation:PaperTemplatePresentation? = nil
+    @SparseChecklistRows var checklistRows:PaperChecklistRows?=nil
     @SparseNoteStickerPlacements private var storedStickerPlacements:[NoteStickerPlacement] = []
 
     var pinned: Bool { get { storedPinned ?? false } set { storedPinned = newValue ? true : nil } }
@@ -318,6 +324,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     }
     private enum CodingKeys: String, CodingKey {
         case id, title, body, updatedAt, viewedAt, folderId, artworkIndex,customCover,paperCoverIndex,checklistDueAt,hideCover,archivedAt, themeIndex,paperColor,penColor, richVersion, legacyTextSource
+        case templatePresentation, inlineVisuals, coverVisual, paperVisual,checklistRows
         case storedRichRuns = "richRuns"
         case storedKind = "kind"
         case storedPinned = "pinned", storedFavorite = "favorite", storedArchived = "archived"
@@ -333,14 +340,14 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
               lhs.storedRichRuns==rhs.storedRichRuns, lhs.storedKind==rhs.storedKind else{return false}
         return lhs.storedPinned==rhs.storedPinned && lhs.storedFavorite==rhs.storedFavorite &&
                lhs.storedArchived==rhs.storedArchived && lhs.storedTags==rhs.storedTags &&
-               lhs.storedAttachments==rhs.storedAttachments && lhs.storedStickerPlacements==rhs.storedStickerPlacements
+               lhs.storedAttachments==rhs.storedAttachments && lhs.storedStickerPlacements==rhs.storedStickerPlacements && lhs.templatePresentation==rhs.templatePresentation && lhs.checklistRows==rhs.checklistRows && lhs.inlineVisuals==rhs.inlineVisuals && lhs.coverVisual==rhs.coverVisual && lhs.paperVisual==rhs.paperVisual
     }
 
     /// Material writing/appearance/attachment changes create real prior versions.
     /// View, collection placement, labels and pin/archive state are not edits.
     func sameRevisionContent(_ other:Note)->Bool {
         guard Array(title.utf16)==Array(other.title.utf16), Array(body.utf16)==Array(other.body.utf16),
-              attachments==other.attachments, stickers==other.stickers, artworkIndex==other.artworkIndex,
+              attachments==other.attachments, stickers==other.stickers, templatePresentation==other.templatePresentation, checklistRows==other.checklistRows, inlineVisuals==other.inlineVisuals,coverVisual==other.coverVisual,paperVisual==other.paperVisual, artworkIndex==other.artworkIndex,
               customCover==other.customCover, paperCoverIndex==other.paperCoverIndex,hideCover==other.hideCover else{return false}
         guard checklistDueAt==other.checklistDueAt, themeIndex==other.themeIndex,
               paperColor==other.paperColor, penColor==other.penColor, kind==other.kind,
@@ -348,7 +355,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
         return legacyTextSource.map{Array($0.utf16)}==other.legacyTextSource.map{Array($0.utf16)}
     }
     mutating func replaceRevisionContent(_ source:Note) {
-        title=source.title;body=source.body;attachments=source.attachments;stickers=source.stickers
+        title=source.title;body=source.body;attachments=source.attachments;stickers=source.stickers;templatePresentation=source.templatePresentation;checklistRows=source.checklistRows;inlineVisuals=source.inlineVisuals;coverVisual=source.coverVisual;paperVisual=source.paperVisual
         artworkIndex=source.artworkIndex;customCover=source.customCover;paperCoverIndex=source.paperCoverIndex
         checklistDueAt=source.checklistDueAt;hideCover=source.hideCover;themeIndex=source.themeIndex;paperColor=source.paperColor;penColor=source.penColor
         kind=source.kind;richVersion=source.richVersion;richRuns=source.richRuns;legacyTextSource=source.legacyTextSource
@@ -361,7 +368,7 @@ struct Note: Codable, Equatable, Identifiable, Sendable {
     var hasContent: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty ||
-            customCover?.isValid == true || !stickers.isEmpty
+            customCover?.isValid == true || !stickers.isEmpty || templatePresentation != nil || hasVisuals
     }
 
     var displayTitle: String {
@@ -541,7 +548,7 @@ struct NotesSnapshot: Equatable, Sendable {
     var revisions:[NoteRevision]=[]
 }
 private func validHistoricalNote(_ note:Note)->Bool {
-    guard note.hasContent,note.validStickerMetadata, (note.archived || note.archivedAt==nil),
+    guard note.hasContent,note.validStickerMetadata,paperValidPlacements(note.inlineVisuals),note.templatePresentation?.isValid(body:note.body) ?? true,note.checklistRows?.valid(body:note.body,kind:note.kind,template:note.templatePresentation) ?? true, (note.archived || note.archivedAt==nil),
           note.archivedAt.map({$0.timeIntervalSince1970.isFinite}) ?? true,
           note.artworkIndex.map({(0...19).contains($0)}) ?? true,
           note.customCover.map({$0.isValid && note.artworkIndex==nil}) ?? true,
@@ -629,7 +636,7 @@ func verifyPaperNotebookCopy(at url:URL,expected:Data)throws->Bool {
 }
 
 /// Highest understood schema; documents without Paper metadata still write v6.
-let notebookReadSchemaVersion=11
+let notebookReadSchemaVersion=13
 struct FileNotesStore: Sendable {
     let url: URL
 
@@ -697,7 +704,7 @@ struct FileNotesStore: Sendable {
         let header=try decoder.decode(Header.self,from:data),version=header.version
         let assets=try NotebookStickerAssets(header.stickerAssets)
         decoder.userInfo[.notebookStickerAssets]=assets
-        let document = try decoder.decode(Document.self, from: data)
+        let document = try PaperVisualEnvelope.decode(Document.self,from:data,decoder:decoder,minimumVersion:12)
         try assets.requireAllReferenced()
         guard Set(document.notes.map(\.id)).count == document.notes.count,
               document.notes.allSatisfy(\.hasContent) else {
@@ -731,6 +738,8 @@ struct FileNotesStore: Sendable {
               !document.notes.contains(where:{($0.paperCoverIndex ?? -1)>=3})) else{throw NotesError.invalidDocument}
         guard version>=9 || !document.notes.contains(where:{($0.paperCoverIndex ?? -1)>=5 ||  $0.checklistDueAt != nil || $0.hideCover != nil || $0.attachments.contains(where:{ $0.hasPaperMetadata })}) else{throw NotesError.invalidDocument}
         let deleted=document.deletedNotes ?? [],revisions=document.revisions ?? []
+        guard (version==13)==(document.notes+deleted.map{$0.note}+revisions.map{$0.note}).contains(where:{$0.checklistRows != nil}) else{throw NotesError.invalidDocument}
+        guard version>=12 || !(document.notes+deleted.map{$0.note}+revisions.map{$0.note}).contains(where:{$0.templatePresentation != nil || $0.hasVisuals}) else{throw NotesError.invalidDocument}
         guard version>=11 || (!(document.folders ?? []).contains(where:{$0.hasCatalogArtwork}) && !(document.notes+deleted.map{$0.note}+revisions.map{$0.note}).contains(where:{$0.hasStickerMetadata})) else{throw NotesError.invalidDocument}
         guard version>=10 || (deleted.isEmpty && revisions.isEmpty && !document.notes.contains(where:{$0.archivedAt != nil || ($0.paperCoverIndex ?? -1)>=10})) else{throw NotesError.invalidDocument}
         let durableIDs=Set(document.notes.map(\.id)+deleted.map(\.id))
@@ -768,12 +777,14 @@ struct FileNotesStore: Sendable {
         let hasC=next.notes.contains(where:{($0.paperCoverIndex ?? -1)>=5 ||  $0.checklistDueAt != nil || $0.hideCover != nil || $0.attachments.contains(where:{ $0.hasPaperMetadata })})
         let hasD=next.deletedNotes.count>0 || next.revisions.count>0 || next.notes.contains(where:{$0.archivedAt != nil || ($0.paperCoverIndex ?? -1)>=10})
         let hasStickers=next.folders.contains(where:{$0.hasCatalogArtwork}) || (next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note}).contains(where:{$0.hasStickerMetadata})
-        let version=hasStickers ? 11 : (hasD ? 10 : (hasC ? 9 : (hasB ? 8 : (hasA ? 7 : 6))))
+        let hasPresentation=(next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note}).contains(where:{$0.templatePresentation != nil || $0.hasVisuals})
+        let hasRows=(next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note}).contains{$0.checklistRows != nil}
+        let version=hasRows ? 13 : hasPresentation ? 12 : hasStickers ? 11 : (hasD ? 10 : (hasC ? 9 : (hasB ? 8 : (hasA ? 7 : 6))))
         let table=try NotebookStickerAssets.encode(next.notes+next.deletedNotes.map{$0.note}+next.revisions.map{$0.note})
         let encoder=JSONEncoder();encoder.userInfo[.notebookStickerReferences]=true
-        let data=try encoder.encode(WriteDocument(version:version,notes:next.notes,folders:next.folders,tags:next.tags,collections:next.collections,recentSearches:next.recentSearches,
+        let data=try PaperVisualEnvelope.encode(WriteDocument(version:version,notes:next.notes,folders:next.folders,tags:next.tags,collections:next.collections,recentSearches:next.recentSearches,
             deletedNotes:next.deletedNotes.isEmpty ? nil : next.deletedNotes,revisions:next.revisions.isEmpty ? nil:next.revisions,
-            stickerAssets:table.isEmpty ? nil:table))
+            stickerAssets:table.isEmpty ? nil:table),encoder:encoder)
         // Validate the complete encoded document before touching the on-disk
         // notebook; a malformed mutation must not replace the last valid snapshot.
         guard try decodeSnapshot(data) == next else { throw NotesError.invalidDocument }
@@ -960,12 +971,18 @@ struct NotesBook: Sendable {
         if draft.richVersion==1 { value.preserveLegacySource(draft.effectiveLegacySource) }
         value.tags = draft.tags; value.pinned = draft.pinned; value.favorite = draft.favorite
         if value.archived != draft.archived{value.archivedAt=draft.archived ? now:nil}
-        value.archived = draft.archived; value.attachments = draft.attachments;value.stickers=draft.stickers
+        value.archived = draft.archived; value.attachments = draft.attachments;value.stickers=draft.stickers;value.templatePresentation=draft.templatePresentation;value.checklistRows=draft.checklistRows;value.inlineVisuals=draft.inlineVisuals;value.coverVisual=draft.coverVisual;value.paperVisual=draft.paperVisual
         if current == nil, let origin = draft.origin, collections.first(where: { $0.id == origin })?.requireAttachment == true {
             value.viewedAt = now
         }
         let next = current == nil ? notes + [value] : notes.map { $0.id == value.id ? value : $0 }
-        try commit(next)
+        // Sidecar is prepared before the durable write; only the exact
+        // committed notebook revision can later enter the desk ledger.
+        try NotesPersistence.transaction{
+            guard try store.snapshot()==snapshotValue else{throw NotesError.changedOnDisk}
+            try DeskActualCommitIntent.prepare(store.url,old:current,new:value,now:now)
+            try commit(next)
+        }
         return value
     }
 
@@ -1243,6 +1260,18 @@ struct NotesBook: Sendable {
         try commit(notes.map { $0.id == id ? note : $0 })
     }
 
+    mutating func bindOrdinaryChecklistRows(expected:Note,now:Date=Date())throws{
+        guard let current=notes.first(where:{$0.id==expected.id}),current.sameEditorVersion(expected),current.kind == .checklist,current.templatePresentation?.layoutAttached != true else{throw NotesError.changedOnDisk}
+        if current.checklistRows != nil{return}
+        guard let rows=PaperChecklistRows.provision(current.body) else{throw NotesError.invalidMetadata}
+        var updated=current;updated.checklistRows=rows
+        try NotesPersistence.transaction{
+            guard try store.snapshot()==snapshotValue else{throw NotesError.changedOnDisk}
+            try DeskActualCommitIntent.prepare(store.url,old:current,new:updated,now:now)
+            try commit(notes.map{$0.id==current.id ? updated:$0})
+        }
+    }
+
     mutating func toggleChecklist(id: UUID, line: Int, now: Date = Date()) throws {
         guard isReadable else { throw NotesError.unreadable }
         guard var note = notes.first(where: { $0.id == id }) else { throw NotesError.missingNote }
@@ -1252,8 +1281,17 @@ struct NotesBook: Sendable {
         guard let parsed=RichTextCore.parseTaskLine(lines[line]) else {throw NotesError.invalidMetadata}
         let range=parsed.checkboxRange
         lines[line] = text.replacingCharacters(in: range, with: text.substring(with: range) == " " ? "x" : " ")
+        let old=note
+        let offset=lines.prefix(line).reduce(0){$0+$1.utf16.count+1}
         note.body = lines.joined(separator: "\n"); note.updatedAt = now
-        try commit(notes.map { $0.id == id ? note : $0 })
+        if note.kind == .checklist,note.templatePresentation?.layoutAttached != true{
+            note.checklistRows=PaperChecklistRows.replacing(old:old.body,new:note.body,prior:old.checklistRows,range:NSRange(location:offset+range.location,length:range.length),inserted:range.length,now:now)
+        }
+        try NotesPersistence.transaction{
+            guard try store.snapshot()==snapshotValue else{throw NotesError.changedOnDisk}
+            try DeskActualCommitIntent.prepare(store.url,old:old,new:note,now:now)
+            try commit(notes.map { $0.id == id ? note : $0 })
+        }
     }
 
     func collectionNotes(id: String, now: Date = Date(), calendar: Calendar = .current) -> [Note] {

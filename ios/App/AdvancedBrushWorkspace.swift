@@ -75,11 +75,14 @@ struct AdvancedBrushWorkspace: View {
     @Environment(\.advancedLayoutVisibility) private var layout
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var paperDetailed=false
     @State private var paperFocused=false
     @State private var paperZoom=1.0
     @State private var paperStrokeTab=true
+    @State private var paperNativeBrushActive=false
+    @State private var paperNativeBrushIncarnation=UUID()
     @State private var paperBrushReceipts:[String:PaperBrushRenderReceipt]=[:]
     let page: AdvancedDrawingPage
     let metrics: AdvancedMetrics
@@ -118,6 +121,29 @@ struct AdvancedBrushWorkspace: View {
     private var selected: AdvancedBrushProfile? { state.selectedProfile }
     private var live: AdvancedBrushProfile? { state.selectedProfile }
     private var draft: AdvancedBrushSettings { state.selectedProfile.settings }
+    private struct PaperNativeBrushScope:Equatable{
+        let documentID:String
+        let selectedID:String
+        let savedProfile:AdvancedBrushProfile
+        let sourceID:String?
+        let page:AdvancedDrawingPage
+        let stroke:Bool
+    }
+    private var paperNativeBrushScope:PaperNativeBrushScope{
+        .init(documentID:engine.document.id,selectedID:state.selectedId,savedProfile:state.savedSelectedProfile,
+              sourceID:state.draftSourceBrushId,page:page,stroke:paperStrokeTab)
+    }
+    private var paperNativeBrushAvailable:Bool{
+        paper && paperNativeBrushActive && !paperDetailed && !paperFocused && layout.right &&
+        overlay==nil && !busy && !importing && !exporting &&
+        (page == .brushLibrary || (page == .brushEditor && paperStrokeTab))
+    }
+    private func invalidatePaperNativeBrush(){paperNativeBrushIncarnation=UUID()}
+    private func paperNativeBrushPageChange(_ target:AdvancedDrawingPage){
+        invalidatePaperNativeBrush();onPageChange(target)
+    }
+    private func paperNativeBrushClose(){invalidatePaperNativeBrush();onClose()}
+    private func paperNativeBrushSave(){invalidatePaperNativeBrush();onSave()}
     private var categories: [String] {
         ["All Brushes","Favorites","Recent"] + AdvancedBrushCatalog.categories
     }
@@ -170,7 +196,14 @@ struct AdvancedBrushWorkspace: View {
                     .accessibilityIdentifier("advanced-brush-busy")
             }
         }.onAppear{
+            if paper{paperNativeBrushActive=true;invalidatePaperNativeBrush()}
             if paper && category=="All Brushes"{category=state.selectedProfile.category}
+        }.onDisappear{
+            if paperNativeBrushActive{paperNativeBrushActive=false;invalidatePaperNativeBrush()}
+        }.onChange(of:paper){enabled in
+            paperNativeBrushActive=enabled;invalidatePaperNativeBrush()
+        }.onChange(of:paperNativeBrushScope){_ in
+            if paper{invalidatePaperNativeBrush()}
         }.fileImporter(isPresented:$importing,allowedContentTypes:sourceImport == nil ? [.json,.data]:[.image],allowsMultipleSelection:false,onCompletion:finishImport)
             .fileExporter(isPresented:$exporting,document:exportFile,contentType:.json,defaultFilename:exportName){result in
                 switch result {
@@ -182,28 +215,35 @@ struct AdvancedBrushWorkspace: View {
     }
 
 
+    // The observed ordinary short Stroke viewport clips the real Pressure
+    // row by 22.7pt. Recover only five noninteractive gaps and three
+    // points of top inset; keep the Library, Dynamics and larger type.
+    private var paperShortStrokeFit:Bool{
+        page == .brushEditor && paperStrokeTab && metrics.height < 410 && dynamicTypeSize <= .large
+    }
     // Paper 11.03 and 11.04 use the same selected real profile, settings,
     // favourites, file transfers and actual save/brush history as the legacy tool.
     private var paperBrushPage:some View{
         VStack(spacing:0){
-            PaperAdvancedHeader(title:page == .brushEditor ? "Brush editor":"Brush & pencil library",zoom:$paperZoom,focus:$paperFocused,
+            PaperAdvancedHeader(title:page == .brushEditor ? "Brush editor":"Brush & pencil library",zoom:$paperZoom,
+                focus:Binding(get:{paperFocused},set:{value in if value != paperFocused{invalidatePaperNativeBrush()};paperFocused=value}),
                 canUndo:page == .brushEditor ? engine.canUndoAdvancedBrushEdit:engine.canUndo,
                 canRedo:page == .brushEditor ? engine.canRedoAdvancedBrushEdit:engine.canRedo,
-                undo:{if page == .brushEditor{_ = engine.undoAdvancedBrushEdit()}else{_ = engine.undo()}},
-                redo:{if page == .brushEditor{_ = engine.redoAdvancedBrushEdit()}else{_ = engine.redo()}},
-                onClose:onClose,onLayers:{onPageChange(.layers)},onExport:{onPageChange(.importExport)},onMore:{overlay = .more},onSave:onSave)
+                undo:{invalidatePaperNativeBrush();if page == .brushEditor{_ = engine.undoAdvancedBrushEdit()}else{_ = engine.undo()}},
+                redo:{invalidatePaperNativeBrush();if page == .brushEditor{_ = engine.redoAdvancedBrushEdit()}else{_ = engine.redo()}},
+                onClose:paperNativeBrushClose,onLayers:{paperNativeBrushPageChange(.layers)},onExport:{paperNativeBrushPageChange(.importExport)},onMore:{invalidatePaperNativeBrush();overlay = .more},onSave:paperNativeBrushSave)
             if paperFocused{
                 if page == .brushEditor{paperBrushTest}
                 else{paperBrushLargeSample.frame(maxWidth:.infinity,maxHeight:.infinity).padding(18)}
             }else{
-                PaperAdvancedColumns(engine:$engine,page:page,onPage:onPageChange,onClose:onClose,onMore:{overlay = .more},
+                PaperAdvancedColumns(engine:$engine,page:page,onPage:paperNativeBrushPageChange,onClose:paperNativeBrushClose,onMore:{invalidatePaperNativeBrush();overlay = .more},
                     showLeft:layout.left,showRight:layout.right,center:{
                         if page == .brushEditor{paperBrushTest}else{paperBrushShelf}
                     },inspector:{
                         ScrollView(.vertical,showsIndicators:false){
                             VStack(alignment:.leading,spacing:4){
                                 if page == .brushEditor{paperBrushEditorControls}else{paperBrushLibraryInspector}
-                            }.padding(.horizontal,18).padding(.vertical,15)
+                            }.padding(.horizontal,18).padding(.top,paperShortStrokeFit ? 12:15).padding(.bottom,15)
                         }.accessibilityIdentifier(page == .brushEditor ? "advanced-editor-properties":"advanced-library-settings")
                     })
             }
@@ -309,34 +349,54 @@ struct AdvancedBrushWorkspace: View {
             paperBrushLargeSample.frame(height:80).padding(.bottom,8)
             paperBrushSlider("Size",\.size,range:0.5...512,step:0.5,scale:1,suffix:" px",id:"advanced-brush-size")
             paperBrushSlider("Opacity",\.opacity,id:"advanced-brush-opacity")
-            PaperAdvancedPrimary(title:"Edit brush",id:"paper-brush-edit"){onPageChange(.brushEditor)}
+            PaperAdvancedPrimary(title:"Edit brush",id:"paper-brush-edit"){paperNativeBrushPageChange(.brushEditor)}
         }
+    }
+    private func paperOwnedBrushSlider(_ title:String,range:ClosedRange<Double>,step:Double,scale:Double,suffix:String,id:String,
+                                      read:@escaping(AdvancedBrushSettings)->Double,write:@escaping(inout AdvancedBrushSettings,Double)->Void)->some View{
+        let lease=PaperMeasuredSliderLease(incarnation:paperNativeBrushIncarnation,scope:paperNativeBrushScope)
+        let rendered=read(draft)
+        func current()->Bool{
+            lease.permits(paperNativeBrushScope,incarnation:paperNativeBrushIncarnation,active:paperNativeBrushAvailable)
+        }
+        let binding=Binding<Double>(get:{current() ? read(draft):rendered},set:{value in
+            guard current() else{return}
+            var settings=draft;write(&settings,value)
+            update(settings)
+        })
+        return PaperAdvancedSlider(title:title,value:binding,range:range,step:step,scale:scale,suffix:suffix,id:id,
+                                   renderedNativeOwner:lease.incarnation).disabled(!paperNativeBrushAvailable)
     }
     private func paperBrushSlider(_ title:String,_ key:WritableKeyPath<AdvancedBrushSettings,Double>,range:ClosedRange<Double>=0...1,
                                   step:Double=0.01,scale:Double=100,suffix:String="%",id:String)->some View{
-        PaperAdvancedSlider(title:title,value:Binding(get:{draft[keyPath:key]},set:{value in change(key,value)}),range:range,step:step,scale:scale,suffix:suffix,id:id)
+        paperOwnedBrushSlider(title,range:range,step:step,scale:scale,suffix:suffix,id:id,
+                              read:{$0[keyPath:key]},write:{$0[keyPath:key]=$1})
     }
     private var paperBrushEditorControls:some View{
-        VStack(alignment:.leading,spacing:5){
+        VStack(alignment:.leading,spacing:paperShortStrokeFit ? 0:5){
             PaperAdvancedSegments(items:[true,false],selection:paperStrokeTab,title:{$0 ? "Stroke":"Dynamics"},
-                id:{$0 ? "paper-brush-editor-stroke":"paper-brush-editor-dynamics"},choose:{paperStrokeTab=$0})
+                id:{$0 ? "paper-brush-editor-stroke":"paper-brush-editor-dynamics"},choose:{value in
+                    if paperStrokeTab != value{invalidatePaperNativeBrush()};paperStrokeTab=value
+                })
             if paperStrokeTab{
                 PaperAdvancedMenu(title:"Tip shape",items:tipKinds,selection:draft.shape,
                     label:{$0=="round-hard" || $0=="round-soft" ? "Round":pretty($0)},id:"advanced-brush-shape-source",
-                    choose:{var s=draft;s.shape=$0;s.tipSource=nil;update(s)})
+                    choose:{invalidatePaperNativeBrush();var s=draft;s.shape=$0;s.tipSource=nil;update(s)})
                 paperBrushSlider("Spacing",\.spacing,range:0.04...1,id:"advanced-brush-property-spacing")
                 paperBrushSlider("Smoothing",\.smoothing,id:"advanced-brush-property-smoothing")
                 // The paired F core defines independent real geometry taper
                 // and the actual pressure bypass, not proxies for unrelated controls.
-                PaperAdvancedSlider(title:"Taper",value:Binding(get:{draft.taper ?? 0},set:{value in var next=draft;next.taper=value;update(next)}),
-                    range:0...1,id:"paper-brush-taper")
-                PaperAdvancedToggle(title:"Pressure",value:Binding(get:{draft.pressureEnabled ?? true},set:{value in var next=draft;next.pressureEnabled=value;update(next)}),
+                paperOwnedBrushSlider("Taper",range:0...1,step:0.01,scale:100,suffix:"%",id:"paper-brush-taper",
+                    read:{$0.taper ?? 0},write:{$0.taper=$1})
+                PaperAdvancedToggle(title:"Pressure",value:Binding(get:{draft.pressureEnabled ?? true},set:{value in invalidatePaperNativeBrush();var next=draft;next.pressureEnabled=value;update(next)}),
                     id:"paper-brush-pressure")
             }else{
                 dynamicsRows(stacked:true)
             }
-            Button("Save brush preset"){nameInput=selected?.name ?? "";overlay = .saveBrush}
+            Button("Save brush preset"){invalidatePaperNativeBrush();nameInput=selected?.name ?? "";overlay = .saveBrush}
                 .font(GrapseePaperTypography.font(13,bold:true)).foregroundStyle(p.action).frame(minHeight:44)
+                // Preserve the sixth gap below Pressure for the separate Save action.
+                .padding(.top,paperShortStrokeFit ? 5:0)
                 .accessibilityIdentifier("advanced-editor-save-preset")
         }
     }
@@ -1110,6 +1170,7 @@ struct AdvancedBrushWorkspace: View {
         }
     }
     private func select(_ id:String) {
+        if paper{invalidatePaperNativeBrush()}
         if !engine.selectAdvancedBrush(id){toast("This brush is no longer available")}
     }
     private func newBrush(){nameInput="";overlay = .newBrush}

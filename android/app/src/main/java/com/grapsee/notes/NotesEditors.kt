@@ -383,6 +383,9 @@ internal fun canRemoveWriterLink(runs:List<RichRun>,start:Int,end:Int,slashStart
     }
 }
 private fun fieldTarget(d:Draft,id:String):WriterFieldTarget?{
+    val shape=d.templatePresentation?.takeIf{it.layoutAttached}
+    if(shape!=null&&id.startsWith("template-field-"))return paperVisibleTemplateField(shape,d.body,id.removePrefix("template-field-"))?.let{WriterFieldTarget(id,it.origin,it.visible)}
+    if(shape!=null&&id=="editor-body")return null
     if(id=="editor-body"&&!d.checklist)return WriterFieldTarget(id,0,d.body)
     if(d.checklist&&(id=="checklist-intro"||id.startsWith("checklist-paragraph-"))){
         val intro=introAnchors(d.body).firstOrNull{it.id==id}
@@ -393,6 +396,9 @@ private fun fieldTarget(d:Draft,id:String):WriterFieldTarget?{
     return null
 }
 private fun fallbackTarget(d:Draft):WriterFieldTarget {
+    d.templatePresentation?.takeIf{it.layoutAttached}?.groups?.asSequence()?.flatMap{it.fields.asSequence()}?.firstOrNull()?.let{f->
+        fieldTarget(d,"template-field-"+f.id)?.let{return it}
+    }
     if(!d.checklist)return WriterFieldTarget("editor-body",0,d.body)
     val r=taskAnchors(d.body).last()
     return WriterFieldTarget(taskId(r),r.offset+r.prefix,r.task.text)
@@ -586,6 +592,7 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
     }
 }
 
+private class PaperDocumentCoverRemovalOwner(val draft:Draft,val routeOwner:Any)
 private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val field:String,val selection:TextRange)
 
 // Keep section bodies in separate Compose methods. Inlining the entire editor
@@ -624,6 +631,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
     var directFormat by rememberSaveable(d.draftId){mutableStateOf(d.original!=null&&m.paperEditorFormatting)}
     var linkRequest by remember(d.draftId){mutableStateOf<LinkRequest?>(null)}
     val stickerOwner=m.homeDeleteRouteOwner
+    var documentCoverRemoval by remember(d.draftId){mutableStateOf<PaperDocumentCoverRemovalOwner?>(null)}
     var stickerPicker by remember(d.draftId){mutableStateOf<PaperStickerPickerUi?>(null)}
     var selectedSticker by rememberSaveable(d.draftId){mutableStateOf<String?>(null)}
     var stickerReveal by remember(d.draftId){mutableLongStateOf(0L)}
@@ -639,6 +647,18 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
     fun restoreTarget(id:String,range:TextRange,showIme:Boolean=false,restoreFocus:Boolean=true){
         generation+=1;restore=RestoreWriterSelection(id,range,generation,showIme,restoreFocus)
     }
+    fun currentDocumentCoverAction()=paper&&m.draft===d&&m.homeDeleteRouteOwner===stickerOwner&&
+        !m.busy&&!m.saveRequested&&!m.customCoverImportBusy&&d.paperDocumentCoverChoice()!=null
+    fun openDocumentCover(){
+        if(!currentDocumentCoverAction()||dialog.isNotEmpty())return
+        closePalette();restore=null;dismissIme();dialog="art"
+    }
+    fun requestDocumentCoverRemoval(){
+        if(!currentDocumentCoverAction()||dialog.isNotEmpty())return
+        closePalette();restore=null;dismissIme()
+        documentCoverRemoval=PaperDocumentCoverRemovalOwner(d,stickerOwner)
+        dialog="paper-remove-document-cover"
+    }
     fun dismissPalette(){
         val captured=manualTarget;closePalette()
         val live=m.draft
@@ -651,7 +671,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
         // cover/IME state before the outer exact-owner Close guard runs.
         if(m.draft?.draftId!=d.draftId)return
         m.clearPendingCustomCover()
-        restore=null;closePalette();linkRequest=null;linkError=null;dialog=""
+        restore=null;closePalette();linkRequest=null;documentCoverRemoval=null;linkError=null;dialog=""
         dismissIme()
     }
     fun requestSave(asDraft:Boolean=false){
@@ -1037,6 +1057,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
         val locale=Locale.getDefault();val timeZone=java.util.TimeZone.getDefault().id
         val dateLabel=remember(d.created,locale,timeZone){editorDate(d.created)}
         Box(Modifier.fillMaxSize().background(s.bg))
+        if(paper)d.documentVisuals.paper?.let{PaperWritingSurface(it,Modifier.fillMaxSize())}
         val ime=WindowInsets.ime.getBottom(LocalDensity.current)>0
         if(!paper&&!d.checklist&&!s.appearance.customBackground){
             val density=LocalDensity.current
@@ -1130,14 +1151,41 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().weight(1f).testTag("editor-writing-viewport").verticalScroll(editorWritingScroll).padding(horizontal=if(paper)16.dp else s.d(18))){
+                val pageGutter=if(paperPopulated)5.dp else 7.dp
+                Column(Modifier.fillMaxWidth().weight(1f).then(if(paper)Modifier.paperDocumentBleed(pageGutter)else Modifier)
+                    .testTag("editor-writing-viewport").verticalScroll(editorWritingScroll).padding(horizontal=if(paper)16.dp+pageGutter else s.d(18))){
                     EditorSection { // Cover preview
                         Spacer(Modifier.height(if(ime)7.dp else if(compactPaperEditor)6.dp else if(paper)11.dp else s.d(35)))
-                        // The actual chosen cover is visible and directly editable
-                        // on that note. Automatic untouched notes remain exactly
-                        // the approved screen; native keyboard never loses writing
-                        // space to decorative artwork.
-                        if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)&&d.hideCover!=true){
+                        // Explicit chosen Paper cover: genuine full-width banner in
+                        // every actual document mode, before title, with independent
+                        // native Change/Remove controls. Untouched/hidden notes
+                        // have no banner or reserved gap. It scrolls with the
+                        // document instead of jumping out of the layout on IME focus.
+                        val documentCover=d.paperDocumentCoverChoice()
+                        if(paper&&documentCover!=null){
+                            val imageTag=when(documentCover){
+                                is PaperDocumentCoverChoice.Embedded->"editor-applied-cover-document"
+                                is PaperDocumentCoverChoice.Custom->"editor-applied-cover-custom"
+                                is PaperDocumentCoverChoice.Paper->"editor-applied-cover-paper-${documentCover.index}"
+                                is PaperDocumentCoverChoice.Legacy->"editor-applied-cover-${documentCover.index}"
+                            }
+                            val coverEnabled=currentDocumentCoverAction()&&dialog.isEmpty()
+                            PaperDocumentCoverBanner(documentCover,paperPalette,imageTag,"Selected note cover",
+                                Modifier.paperDocumentBleed(16.dp+pageGutter).testTag("editor-applied-cover").clickable(enabled=coverEnabled,role=Role.Button,onClick=::openDocumentCover)
+                                    .semantics{contentDescription="Change note cover"})
+                            BoxWithConstraints(Modifier.fillMaxWidth()){
+                                val actions:@Composable ()->Unit={
+                                    PaperTextAction(paperPalette,"Change cover","editor-document-cover-change",coverEnabled,::openDocumentCover)
+                                    PaperTextAction(paperPalette,"Remove cover","editor-document-cover-remove",coverEnabled,::requestDocumentCoverRemoval)
+                                }
+                                if(maxWidth<265.dp||LocalDensity.current.fontScale>1.3f)Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.End){actions()}
+                                else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){actions()}
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        // The prior Legacy theme retains its actual existing cover
+                        // presentation and owner; do not redesign it here.
+                        if(!paper&&!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)){
                             val coverShape=RoundedCornerShape(14.dp)
                             Column(Modifier.fillMaxWidth().clip(coverShape).background(s.panel)
                                 .border(1.dp,s.edge,coverShape).testTag("editor-applied-cover")
@@ -1158,7 +1206,9 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                         }
                     }
                     EditorSection { // Title and metadata
-                        WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(if(paperChecklist)27f else if(paperPopulated)28f else 29f,true).copy(color=s.pen,lineHeight=37.sp)
+                        val headingDef=d.templatePresentation?.let{shape->m.paperTemplateRecipes[shape.templateId]?.definition?.takeIf{it.definitionSHA==shape.definitionSHA}}
+                        if(paper)PaperTemplatePageIcon(headingDef,paperPalette)
+                        WriterField("editor-title",d.title,style=if(paper)paperTemplateHeadingStyle(headingDef,GrapseePaperTypography.style(if(paperChecklist)27f else if(paperPopulated)28f else 29f,true)).copy(color=s.pen,lineHeight=37.sp)
                             else TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.pen,lineHeight=s.t(72)),
                             hint=if(paper)"Title" else if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=if(paper)paperPalette.muted else s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=if(compactPaperEditor)48.dp else 36.dp),
                             accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old},
@@ -1199,7 +1249,9 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                         Spacer(Modifier.height(if(ime)8.dp else if(compactPaperEditor)10.dp else if(paperChecklist)15.dp
                             else if(paperPopulated)paperMixedFormattingSectionGap(LocalDensity.current,d.checklist&&directFormat&&!hasPalette)
                             else if(paper)22.dp else 14.dp))
-                        if(!d.checklist){
+                        if(paper&&d.templatePresentation?.layoutAttached==true){
+                            PaperStructuredWriter(m,d,paperPalette,restore,hasPalette,::rememberSelection,::fieldValue)
+                        }else if(!d.checklist){
                             WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(if(paperPopulated)15.3f else 16f).copy(color=s.pen,lineHeight=24.sp)
                                 else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),
                                 hint=if(paper)"Start writing…"else"Start writing your note…",ink=if(paper)paperPalette.muted else s.muted,accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=paperEditorBodyMinimum(room,compactPaperEditor)),
@@ -1228,6 +1280,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                                 PaperStickerEditorSection(m,d,paperPalette,stickerOwner,selectedSticker,stickerReveal,onSelect={id->selectedSticker=id;stickerReveal=0L},onAdd=::openStickerFromSpace)
                             }
                         }
+                        if(paper){PaperEndVisuals(d.documentVisuals,d.templatePresentation,paperPalette);PaperVisualActions(m,d,paperPalette,stickerOwner)}
                         if(d.attachments.isNotEmpty()){
                             Spacer(Modifier.height(16.dp));EditorText(s,"Attachments",30,bold=true)
                             d.attachments.forEach{a->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -1341,6 +1394,20 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
             }
         }
         when(dialog){
+            "paper-remove-document-cover"->if(paper){
+                val request=documentCoverRemoval
+                fun removalCurrent()=request!=null&&documentCoverRemoval===request&&dialog=="paper-remove-document-cover"&&
+                    m.draft===request.draft&&m.homeDeleteRouteOwner===request.routeOwner&&
+                    !m.busy&&!m.saveRequested&&!m.customCoverImportBusy&&request.draft.paperDocumentCoverChoice()!=null
+                fun closeRemoval(){if(documentCoverRemoval===request&&dialog=="paper-remove-document-cover"){documentCoverRemoval=null;dialog=""}}
+                PaperPopupTheme(paperPalette){AlertDialog(onDismissRequest=::closeRemoval,containerColor=paperPalette.surface,
+                    title={PaperText("Remove cover?",paperPalette,19f,true)},
+                    text={PaperText(if(removalCurrent())"Only the selected cover will be removed. Your writing and attachments are kept. You can undo this change."
+                        else "This cover or draft changed. Close and choose the current cover again.",paperPalette,14f,color=paperPalette.secondary,maxLines=8)},
+                    confirmButton={PaperTextAction(paperPalette,"Remove","editor-document-cover-remove-confirm",removalCurrent()){
+                        if(removalCurrent()&&m.changeHiddenCover())closeRemoval()
+                    }},dismissButton={PaperTextAction(paperPalette,"Cancel","editor-document-cover-remove-cancel",true,::closeRemoval)})}
+            }
             "checklist-date"->if(paperChecklist)PaperChecklistDateDialog(paperPalette,d.checklistDueAt,{dialog=""}){due->if(m.setPaperChecklistDue(due))dialog=""}
             "checklist-sort"->if(paperChecklist)PaperChecklistSortDialog(paperPalette,{dialog=""}){sort->m.sortPaperChecklist(sort);dialog=""}
             "link"->EditorDialog(s,"Link address",::cancelLink,dismissLabel="Cancel"){
@@ -1391,6 +1458,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
             "more"->EditorDialog(s,"Note options",{dialog=""}){
                 EditorText(s,"Personalize",30,bold=true,color=s.gold)
                 EditorDialogAction(s,"Cover artwork","editor-art"){dialog="art"}
+                if(paper)PaperSurfaceChooser(m,d,stickerOwner,paperPalette)
                 EditorDialogAction(s,"Browse notebook covers","editor-catalog-cover",!m.busy&&!m.saveRequested){openCatalogCover("more")}
                 EditorDialogAction(s,"Note theme and pen","editor-theme"){dialog="theme"}
                 EditorDialogAction(s,"Templates","editor-templates"){dialog="templates"}
@@ -1436,7 +1504,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                 val pickCover:()->Unit={if(coverActionCurrent())onPickCover()}
                 coverPageState.SaveableStateProvider(actualKey){
                 if(catalog==null)NoteChoiceLoading("Cover illustration",appearance,m.noteCatalogError,cancelCover)
-                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,pickCover,{if(coverActionCurrent())openCatalogCover("art")},::coverActionCurrent){index,legacy,custom,hidden->
+                else if(paper||d.paperCoverIndex!=null)PaperNoteCoverPage(m,d,catalog,paperPalette,cancelCover,pickCover,{if(coverActionCurrent())openCatalogCover("art")},::coverActionCurrent,{art->val ok=coverActionCurrent()&&m.changeDocumentVisuals(d,stickerOwner){it.copy(cover=art)};if(ok)closeCoverPage();ok}){index,legacy,custom,hidden->
                     val accepted=if(!coverActionCurrent())false else if(hidden)m.changeHiddenCover()else if(index!=null)m.changePaperCover(index)else m.changeCover(legacy,custom);if(accepted)closeCoverPage();accepted
                 }
                 else NoteCoverChooser(catalog,d,dark,appearance,onCancel=cancelCover,
@@ -1463,12 +1531,12 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
             "templates"->{
                 val catalog=m.noteCatalog
                 if(catalog==null)NoteChoiceLoading("Choose a template",appearance,m.noteCatalogError){dialog=""}
-                else {val useTemplate:(NoteTemplate,Boolean)->Boolean={template,confirmed->
+                else {val useTemplate:(NoteTemplate,Boolean,PaperPreparedTemplate?)->Boolean={template,confirmed,prepared->
                     val before=m.draft
                     if(before==null||m.busy)false else {
                         val oldTarget=selected?.let{fieldTarget(before,it.id)}?:fallbackTarget(before)
                         val oldRange=selected?.takeIf{it.id==oldTarget.id}?.range?:TextRange(oldTarget.text.length)
-                        val accepted=m.applyTemplate(template,confirmed)
+                        val accepted=m.applyTemplate(template,confirmed,prepared)
                         if(accepted){
                             val live=m.draft
                             dialog="";selected=null;closePalette()
@@ -1476,7 +1544,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                                 // Put the cursor at a real first fill-in field
                                 // rather than making a template a static preview.
                                 val raw=live.body.indexOf(": ").let{if(it<0)0 else it+2}
-                                val target=if(!live.checklist)fieldTarget(live,"editor-body")else
+                                val target=if(live.templatePresentation?.layoutAttached==true)fallbackTarget(live)else if(!live.checklist)fieldTarget(live,"editor-body")else
                                     introAnchors(live.body).firstOrNull{raw in it.start..it.end}?.let{fieldTarget(live,it.id)}
                                         ?:taskAnchors(live.body).firstOrNull{!it.virtual}?.let{fieldTarget(live,taskId(it))}?:fallbackTarget(live)
                                 if(target!=null){
@@ -1490,7 +1558,7 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
                     }
                 }
                 if(paper)PaperTemplateLibrary(m,catalog,paperPalette,{dialog=""},draft=d,onUse=useTemplate)
-                else NoteTemplateChooser(catalog,d,appearance,{dialog=""},onUse=useTemplate)
+                else NoteTemplateChooser(catalog,d,appearance,{dialog=""},onUse={template,confirmed->useTemplate(template,confirmed,null)})
                 }
             }
             else->Unit
@@ -1541,7 +1609,8 @@ private fun introAnchors(body:String):List<IntroAnchor>{
 }
 /** A row number alone is not an identity after multiline edits or reorder.
  * These real actions are valid only against the exact visible source body. */
-internal data class ChecklistActionTarget(val body:String,val line:Int){
+internal data class ChecklistActionTarget(val body:String,val line:Int,val owner:String?=null,val rowMap:PaperChecklistRows?=null){
+    fun stillOwns(d:Draft):Boolean=stillMatches(d.body)&&(owner==null||owner==d.draftId&&rowMap==d.checklistRows)
     fun stillMatches(current:String):Boolean=current==body&&checklistRealRows(taskAnchors(current)).any{it.line==line}
 }
 private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
@@ -1558,14 +1627,14 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
     var menu by remember(d.draftId){mutableStateOf<ChecklistActionTarget?>(null)}
     fun runTaskAction(target:ChecklistActionTarget,action:(Int)->Unit){
         val before=m.draft
-        if(m.busy||m.saveRequested||before==null||!target.stillMatches(before.body)){
+        if(m.busy||m.saveRequested||before==null||!target.stillOwns(before)){
             m.reportChecklistActionChanged();menu=null;return
         }
         onMove()
         // Clearing the actual IME focus can finish a marked text edit.
         // Recheck the authoritative source immediately before mutation.
         val after=m.draft
-        if(after!=null&&target.stillMatches(after.body)&&!m.busy&&!m.saveRequested){
+        if(after!=null&&target.stillOwns(after)&&!m.busy&&!m.saveRequested){
             action(target.line);m.clearChecklistActionChanged()
         }else m.reportChecklistActionChanged()
         menu=null
@@ -1648,7 +1717,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
             val row=rows.first{it.line==entry.line}
             val blank=checklistAdder(row,rows)
             val id=taskId(row);val origin=row.offset+row.prefix
-            key(id){
+            key(id,d.checklistRows?.rows?.getOrNull(rows.indexOf(row))?.id){
                 var drag by remember{mutableFloatStateOf(0f)}
                 var dragTarget by remember{mutableStateOf<ChecklistActionTarget?>(null)}
                 val displayedTask by rememberUpdatedState(row.task)
@@ -1661,7 +1730,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                             EditorIcon(s,ExpandedGlyph.Add,Modifier.size(18.dp),s.gold)
                         }
                     }else{
-                        Box(Modifier.size(48.dp).testTag("checklist-toggle-"+row.line).clickable(enabled=!m.busy&&!m.saveRequested){m.toggleDraftChecklist(row.line)}
+                        Box(Modifier.size(48.dp).testTag("checklist-toggle-"+row.line).clickable(enabled=!m.busy&&!m.saveRequested){val current=m.draft;if(current!=null&&current.draftId==d.draftId&&current.body==d.body&&current.checklistRows==d.checklistRows)m.toggleDraftChecklist(row.line)else m.reportChecklistActionChanged()}
                             .semantics{contentDescription=if(row.task.checked)"Mark incomplete"else "Mark complete";selected=row.task.checked},contentAlignment=Alignment.Center){
                             val shape=if(paper)RoundedCornerShape(5.dp)else CircleShape
                             val checkedFill=if(paper)paperPalette.primaryFill else s.green
@@ -1685,21 +1754,21 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                             active=onActive,onEdit={prior,next->
                                 val live=m.draft?:return@WriterField prior
                                 val actual=taskAnchors(live.body).firstOrNull{it.line==row.line}?:return@WriterField prior
-                                if(actual.task.text!=prior.text)return@WriterField prior
+                                if(live.draftId!=d.draftId||live.checklistRows!=d.checklistRows||live.body!=d.body||actual.task.text!=prior.text)return@WriterField prior
                                 val at=actual.offset+actual.prefix
                                 val accepted=if(actual.virtual){
                                     if(next.text.isEmpty())return@WriterField prior
-                                    m.changeRichBody(live.body+(if(live.body.isEmpty())"" else "\n")+"- [ ] "+next.text,live.body.length,live.body.length,at+next.selection.start,at+next.selection.end)
+                                    m.changeRichBody(live.body+(if(live.body.isEmpty())"" else "\n")+"- [ ] "+next.text,live.body.length,live.body.length,at+next.selection.start,at+next.selection.end,taskOwner=d,taskLine=row.line,virtual=true)
                                 }else{
                                     val edit=nativeWriterEdit(prior,next)
-                                    m.changeRichBody(live.body.replaceRange(at,at+actual.task.text.length,next.text),edit?.let{at+it.start},edit?.let{at+it.end},at+next.selection.start,at+next.selection.end)
+                                    m.changeRichBody(live.body.replaceRange(at,at+actual.task.text.length,next.text),edit?.let{at+it.start},edit?.let{at+it.end},at+next.selection.start,at+next.selection.end,taskOwner=d,taskLine=row.line)
                                 }
                                 if(accepted==null)prior else null
                             },onTypedSelection={old,next->onTyped(id,old,next,origin)},restore=restore,accessibility=if(blank)"New checklist item" else "Task",allowBreaks=false,revealCaret=revealCaret,styleOrigin=0,
                             onMultiline={prior,proposed->
                                 val live=m.draft?:return@WriterField false
                                 val actual=taskAnchors(live.body).firstOrNull{it.line==row.line}?:return@WriterField false
-                                if(actual.task.text!=prior.text)return@WriterField false
+                                if(live.draftId!=d.draftId||live.checklistRows!=d.checklistRows||live.body!=d.body||actual.task.text!=prior.text)return@WriterField false
                                 // One accepted native Return owns the next
                                 // real focus target. Replayed old callbacks
                                 // are not second model transactions.
@@ -1735,7 +1804,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                             .pointerInput(row.line,real.map{it.line},m.busy,m.saveRequested){if(!m.busy&&!m.saveRequested)detectDragGesturesAfterLongPress(
                                 onDragStart={
                                     drag=0f
-                                    dragTarget=m.draft?.let{live->ChecklistActionTarget(live.body,row.line).takeIf{target->
+                                    dragTarget=m.draft?.let{live->ChecklistActionTarget(live.body,row.line,live.draftId,live.checklistRows).takeIf{target->
                                         target.stillMatches(live.body)&&taskAnchors(live.body).any{it.line==row.line&&it.task==displayedTask}
                                     }}
                                 },onDragCancel={drag=0f;dragTarget=null},onDrag={change,delta->change.consume();drag+=delta.y},
@@ -1752,7 +1821,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
                                 onMove()
                                 val live=m.draft
                                 if(live!=null&&taskAnchors(live.body).any{it.line==row.line&&it.task==row.task})
-                                    menu=ChecklistActionTarget(live.body,row.line)
+                                    menu=ChecklistActionTarget(live.body,row.line,live.draftId,live.checklistRows)
                                 else m.reportChecklistActionChanged()
                             }.semantics{contentDescription="Reorder task; drag or tap for actions"},contentAlignment=Alignment.Center){
                             EditorMiniIcon(EditorMiniGlyph.Grip,if(drag!=0f)s.gold else s.muted.copy(alpha=.8f),Modifier.size(23.dp))
@@ -1766,7 +1835,7 @@ private enum class TaskReturnResult{ NotReturn,Rejected,Applied }
     if(groupCompleted&&clearCompleted)PaperPopupTheme(paperPalette){AlertDialog(onDismissRequest={clearCompleted=false},title={Text("Clear completed tasks?")},text={Text("Remove only completed tasks from this draft. You can undo this edit.")},confirmButton={TextButton(onClick={m.clearPaperCompletedChecklist();clearCompleted=false}){Text("Clear")}},dismissButton={TextButton(onClick={clearCompleted=false}){Text("Cancel")}})}
     menu?.let{target->
         val i=real.indexOfFirst{it.line==target.line}
-        val same=remember(d.body,target){target.stillMatches(d.body)}
+        val same=remember(d,target){target.stillOwns(d)}
         EditorDialog(s,"Task actions",{menu=null}){
             if(!same)Text("The checklist changed. Close and open task actions again.",color=s.ink,fontSize=15.sp)
             else{

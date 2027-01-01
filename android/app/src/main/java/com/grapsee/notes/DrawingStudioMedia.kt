@@ -90,7 +90,7 @@ internal object StudioMedia {
      * No WebView, external URL, script, DTD, CSS engine, remote images, or
      * untrusted executable content. Unsupported constructs fail visibly
      * instead of quietly dropping part of an illustration. */
-    fun simpleSvg(bytes:ByteArray):Bitmap {
+    fun simpleSvg(bytes:ByteArray,onViewport:((Int,Int)->Unit)?=null):Bitmap {
         require(bytes.size in 1..2*1024*1024){"SVG file is too large."}
         val parser=android.util.Xml.newPullParser()
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
@@ -196,6 +196,7 @@ internal object StudioMedia {
                             if(viewBox!=null)require(viewBox.size==4&&viewBox[2]>0&&viewBox[3]>0){"Invalid SVG viewBox."}
                             val w=number(attribute("width"),viewBox?.get(2));val h=number(attribute("height"),viewBox?.get(3))
                             require(w>0f&&h>0f){"Invalid SVG size."}
+                            onViewport?.invoke(ceil(w).toInt(),ceil(h).toInt())
                             val factor=(1536f/max(w,h)).coerceAtMost(1f)
                             val output=Bitmap.createBitmap(ceil(w*factor).toInt().coerceAtLeast(1),ceil(h*factor).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
                             bitmap=output;canvas=Canvas(output).apply{

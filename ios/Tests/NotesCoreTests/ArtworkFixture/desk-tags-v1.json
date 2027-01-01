@@ -1,0 +1,40 @@
+{
+  "format": "grapsee-desk-tags",
+  "version": 1,
+  "cases": [
+    {
+      "title": "#Hello, #বাংলা",
+      "body": "x#inside -#bad _#skip 2#miss 👋#Wave #HELLO",
+      "tags": [
+        "#hello",
+        "#wave",
+        "#বাংলা"
+      ]
+    },
+    {
+      "title": "#Café",
+      "body": "#CAFÉ! #two-parts #x_2; #জল #",
+      "tags": [
+        "#café",
+        "#two-parts",
+        "#x_2",
+        "#জল"
+      ]
+    },
+    {
+      "title": "No tags",
+      "body": "not#a-tag ##ok, #ok!",
+      "tags": [
+        "#ok"
+      ]
+    },
+    {
+      "title": "#J̌",
+      "body": "same tag: #ǰ 👁️ #শিল্প",
+      "tags": [
+        "#ǰ",
+        "#শিল্প"
+      ]
+    }
+  ]
+}

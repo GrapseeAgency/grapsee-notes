@@ -1,0 +1,31 @@
+package com.grapsee.notes
+internal data class PaperAuthoredSlot(val role:String,val x:Double,val y:Double,val width:Double,val font:Double,val align:String,val ink:String)
+internal object PaperAuthoredGeometry {private val data:Map<String,List<PaperAuthoredSlot>> = mapOf(
+"paper02:w01-01" to listOf(PaperAuthoredSlot("heading",26.18,72.812,122.64,12.667,"left","#204680"),PaperAuthoredSlot("metric",26.18,98.631,73.584,22.667,"left","#262039"),PaperAuthoredSlot("detail",148.82,99.664,46.603,10.667,"right","#204680")),
+"paper02:w01-03" to listOf(PaperAuthoredSlot("heading",17.663,48.236,129.453,12.667,"left","#1a5968"),PaperAuthoredSlot("metric",17.663,73.083,129.453,18.333,"left","#262039"),PaperAuthoredSlot("detail",17.663,91.718,129.453,10.667,"left","#1a5968")),
+"paper02:w01-06" to listOf(PaperAuthoredSlot("heading",17.663,43.791,139.673,13.333,"left","#384a88"),PaperAuthoredSlot("metric",17.663,72.435,139.673,28.0,"left","#262039"),PaperAuthoredSlot("detail",17.663,97.04,139.673,13.0,"left","#384a88")),
+"paper02:w01-07" to listOf(PaperAuthoredSlot("heading",24.477,59.25,80.057,12.0,"left","#914254"),PaperAuthoredSlot("metric",24.477,96.877,80.057,15.667,"left","#262039"),PaperAuthoredSlot("detail",24.477,117.571,80.057,15.667,"left","#262039")),
+"paper02:w01-08" to listOf(PaperAuthoredSlot("heading",74.751,88.283,89.246,12.0,"center","#326650"),PaperAuthoredSlot("metric",74.751,114.855,89.246,20.333,"center","#262039"),PaperAuthoredSlot("detail",74.751,137.441,89.246,11.0,"center","#326650")),
+"paper02:w01-10" to listOf(PaperAuthoredSlot("heading",21.07,32.584,126.047,12.0,"left","#753845"),PaperAuthoredSlot("metric",21.07,68.946,46.637,29.0,"left","#262039"),PaperAuthoredSlot("detail",147.117,72.511,76.889,12.667,"right","#753845")),
+"paper02:w01-11" to listOf(PaperAuthoredSlot("heading",48.323,64.038,83.463,12.333,"left","#286052"),PaperAuthoredSlot("metric",62.323,88.17,69.463,12.0,"left","#262039"),PaperAuthoredSlot("detail",62.323,110.292,69.463,12.0,"left","#262039")),
+"paper02:w01-12" to listOf(PaperAuthoredSlot("heading",87.5,77.791,102.852,12.333,"center","#8d3e50"),PaperAuthoredSlot("metric",87.5,105.896,102.852,16.667,"center","#262039")),
+"paper02:w01-14" to listOf(PaperAuthoredSlot("heading",26.18,79.509,81.76,10.667,"left","#436031"),PaperAuthoredSlot("metric",26.18,104.659,81.76,15.333,"left","#262039"),PaperAuthoredSlot("detail",26.18,126.263,81.76,12.0,"left","#262039")),
+"paper02:w01-16" to listOf(PaperAuthoredSlot("heading",73.873,60.075,81.76,11.667,"left","#245c55"),PaperAuthoredSlot("metric",73.873,90.535,81.76,14.667,"left","#262039"),PaperAuthoredSlot("detail",73.873,112.177,81.76,14.667,"left","#262039")),
+"paper02:w01-17" to listOf(PaperAuthoredSlot("heading",87.5,53.538,68.133,10.0,"center","#6b407c"),PaperAuthoredSlot("metric",87.5,76.599,68.133,16.333,"center","#262039")),
+"paper02:w01-18" to listOf(PaperAuthoredSlot("heading",75.577,36.878,91.98,11.333,"center","#8c3544"),PaperAuthoredSlot("metric",75.577,64.107,91.98,23.667,"center","#262039"),PaperAuthoredSlot("detail",75.577,88.614,91.98,10.667,"center","#8c3544")),
+"paper02:w01-19" to listOf(PaperAuthoredSlot("heading",87.501,42.718,95.387,11.667,"center","#875438"),PaperAuthoredSlot("metric",87.501,71.327,95.387,19.333,"center","#262039"),PaperAuthoredSlot("detail",87.501,96.843,95.387,10.667,"center","#875438")),
+"paper02:w01-20" to listOf(PaperAuthoredSlot("heading",80.687,74.504,91.98,12.667,"center","#934066"),PaperAuthoredSlot("metric",80.687,100.541,91.98,16.333,"center","#262039")),
+"paper02:w01-21" to listOf(PaperAuthoredSlot("heading",22.773,59.113,112.42,12.0,"left","#135865"),PaperAuthoredSlot("metric",22.773,89.406,112.42,24.333,"left","#262039")),
+"paper02:w01-22" to listOf(PaperAuthoredSlot("heading",78.132,57.385,103.903,11.667,"center","#385892"),PaperAuthoredSlot("metric",78.132,86.796,103.903,20.667,"center","#262039")),
+"paper02:w01-24" to listOf(PaperAuthoredSlot("heading",30.012,63.398,110.184,11.333,"left","#70512a"),PaperAuthoredSlot("metric",30.012,118.586,110.184,13.0,"left","#262039")),
+"paper02:w01-25" to listOf(PaperAuthoredSlot("heading",24.477,43.413,115.827,12.333,"left","#4b4453"),PaperAuthoredSlot("metric",38.477,70.817,101.827,12.0,"left","#262039"),PaperAuthoredSlot("detail",38.477,95.937,101.827,12.0,"left","#262039")),
+"paper03:w02-02" to listOf(PaperAuthoredSlot("heading",100.0,66.0,90.0,13.0,"center","#784e14"),PaperAuthoredSlot("metric",100.0,90.0,90.0,25.0,"center","#231d36"),PaperAuthoredSlot("detail",100.0,115.0,107.0,13.0,"center","#784e14"),PaperAuthoredSlot("action",100.0,140.0,100.0,14.0,"center","#784e14")),
+"paper03:w02-07" to listOf(PaperAuthoredSlot("heading",100.0,41.0,77.0,13.0,"center","#a33c46"),PaperAuthoredSlot("metric",100.0,87.0,141.0,27.0,"center","#231d36"),PaperAuthoredSlot("detail",100.0,119.0,139.0,15.0,"center","#a33c46"),PaperAuthoredSlot("action",83.0,163.0,103.0,14.0,"center","#a33c46")),
+"paper03:w02-10" to listOf(PaperAuthoredSlot("heading",100.0,68.0,86.0,14.0,"center","#315779"),PaperAuthoredSlot("metric",100.0,97.0,138.0,26.0,"center","#231d36"),PaperAuthoredSlot("detail",100.0,123.0,148.0,13.0,"center","#315779"),PaperAuthoredSlot("action",100.0,159.0,129.0,15.0,"center","#315779")),
+"paper03:w02-17" to listOf(PaperAuthoredSlot("heading",30.0,51.0,144.0,15.0,"left","#65572c"),PaperAuthoredSlot("metric",30.0,82.0,137.0,18.0,"left","#231d36"),PaperAuthoredSlot("detail",30.0,119.0,136.0,13.0,"left","#65572c"),PaperAuthoredSlot("action",30.0,158.0,106.0,15.0,"left","#65572c")),
+"paper04:w03-02" to listOf(PaperAuthoredSlot("metric",100.0,96.0,135.0,22.0,"center","#38284d"),PaperAuthoredSlot("heading",100.0,64.0,132.0,14.0,"center","#693770"),PaperAuthoredSlot("detail",100.0,128.0,143.0,12.0,"center","#693770")),
+"paper04:w03-03" to listOf(PaperAuthoredSlot("metric",100.0,109.0,135.0,22.0,"center","#38284d"),PaperAuthoredSlot("heading",100.0,78.0,132.0,14.0,"center","#215c65"),PaperAuthoredSlot("detail",100.0,143.0,143.0,12.0,"center","#215c65")),
+"paper04:w03-04" to listOf(PaperAuthoredSlot("metric",100.0,111.0,135.0,22.0,"center","#38284d"),PaperAuthoredSlot("heading",100.0,79.0,132.0,14.0,"center","#80382d"),PaperAuthoredSlot("detail",100.0,143.0,143.0,12.0,"center","#80382d")),
+)
+ fun slots(id:String):List<PaperAuthoredSlot> = data[id].orEmpty()
+}

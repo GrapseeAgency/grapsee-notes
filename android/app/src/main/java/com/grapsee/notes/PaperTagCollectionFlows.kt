@@ -308,7 +308,7 @@ private fun ruleOptions(k:PaperCollectionRuleKind,s:NotebookSnapshot):List<Paper
                 PaperText(n.displayTitle,p,15f,true,Modifier.offset(y=if(optics)(-2).dp else 0.dp),maxLines=2)
             }
             if(first!=null)Row(Modifier.fillMaxWidth().padding(start=53.dp,end=4.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
-                Box(Modifier.size(48.dp).testTag("paper-collection-task-${n.id}-${first.first}").toggleable(false,enabled=m.readable&&!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(n.id,first.first)}),contentAlignment=Alignment.Center){
+                Box(Modifier.size(48.dp).testTag("paper-collection-task-${n.id}-${first.first}").toggleable(false,enabled=m.readable&&!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(n.id,first.first,n)}),contentAlignment=Alignment.Center){
                     Box(Modifier.offset(y=if(optics)(-9).dp else 0.dp).size(18.dp).border(1.5.dp,p.muted,RoundedCornerShape(5.dp)))
                 }
                 PaperText(first.second.text,p,13.5f,modifier=Modifier.weight(1f).offset(y=if(optics)(-8).dp else 0.dp),color=p.secondary,maxLines=2)

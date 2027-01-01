@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
@@ -263,6 +264,7 @@ private object CustomCoverBitmaps{
 }
 @Composable internal fun CustomNoteCoverImage(
     cover:CustomNoteCover,dark:Boolean,modifier:Modifier=Modifier,description:String?=null,actualTag:String?=null,contentScale:ContentScale=ContentScale.Crop,
+    filterQuality:FilterQuality=FilterQuality.Low,
 ){
     BoxWithConstraints(modifier){
         val density=LocalDensity.current
@@ -284,7 +286,7 @@ private object CustomCoverBitmaps{
         if(bitmap!=null){
             val image=remember(bitmap){bitmap.asImageBitmap()}
             Image(bitmap=image,contentDescription=description,
-                modifier=Modifier.fillMaxSize().then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),contentScale=contentScale)
+                modifier=Modifier.fillMaxSize().then(if(actualTag==null)Modifier else Modifier.testTag(actualTag)),contentScale=contentScale,filterQuality=filterQuality)
         }else{
             val loading=current?.failed!=true
             val showLabel=maxWidth>=65.dp&&maxHeight>=30.dp

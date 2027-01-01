@@ -306,9 +306,9 @@ class RichTextCoreTest {
         assertEquals(old,migrated.revisions.single().note)
         assertTrue(migrated.notes.single().rich)
         assertEquals(migrated,n.snapshot())
-        // The former future schema is now a genuine supported Paper schema.
-        // Up-version documents without new optional metadata read losslessly.
-        val newest=file.put("version",notebookReadSchemaVersion).toString().toByteArray()
+        // v12 still accepts older Paper content losslessly. v13 is conditional:
+        // a claimed checklist-identity schema must contain an actual identity.
+        val newest=file.put("version",12).toString().toByteArray()
         Files.write(path,newest)
         assertEquals(migrated,n.snapshot())
         assertArrayEquals(newest,Files.readAllBytes(path))
@@ -335,7 +335,8 @@ class RichTextCoreTest {
         val file=JSONObject(String(Files.readAllBytes(path)))
         assertEquals(4,file.getInt("version"))
         assertEquals(styled,store.load())
-        val newest=file.put("version",draftReadSchemaVersion).toString().toByteArray()
+        // v10 accepts the older rich payload. v11 is reserved for real row identities.
+        val newest=file.put("version",10).toString().toByteArray()
         Files.write(path,newest)
         assertEquals(styled,store.load())
         assertArrayEquals(newest,Files.readAllBytes(path))

@@ -98,10 +98,83 @@ final class PaperAssetCatalogTests:XCTestCase {
         var changed=row(title:"Changed title");changed["roles"]=["cover"];try pack(url:url,rows:[changed])
         _=try other.install(from:url)
         XCTAssertEqual(try first.load(stale),art)
+        XCTAssertEqual(try first.loadPreview(stale,role:"sticker"),art)
+        XCTAssertEqual(try first.loadPreview(stale,role:"folder"),art)
+        XCTAssertThrowsError(try first.loadPreview(stale,role:"cover"))
         XCTAssertThrowsError(try first.loadSticker(stale));XCTAssertThrowsError(try first.loadCover(stale))
         let current=try XCTUnwrap(first.snapshot().items.first(where:{$0.id=="fixture:art"}))
         XCTAssertEqual(current.roles,["cover"]);XCTAssertEqual(current.title,"Changed title")
         XCTAssertEqual(try first.loadCover(current).data,art)
+        XCTAssertEqual(try first.loadPreview(current,role:"cover"),art)
+        XCTAssertThrowsError(try first.loadPreview(current,role:"sticker"))
+        let leaf=root.appendingPathComponent("pack-fixture-pack/art/").appendingPathComponent(current.sha256+".png")
+        var damaged=art;damaged[30]^=1;try damaged.write(to:leaf)
+        XCTAssertThrowsError(try first.loadPreview(current,role:"cover"))
+        try art.write(to:leaf);XCTAssertEqual(try first.loadPreview(current,role:"cover"),art)
+    }
+
+    func testImmutableBrowseMatchesActualCatalogueAndRejectsStaleGeneration()async throws{
+        let root=temporary();defer{try? FileManager.default.removeItem(at:root)}
+        let snapshot=try store(root).snapshot(),presentation=UUID(),read=UUID(),generation=UUID(),owner=UUID()
+        for (role,query,category) in [("sticker","",nil),("sticker"," snowBoarding ",nil),
+                                      ("folder","","illustrated-folders"),("cover","CAFÉ",nil),("cover","","absent")] as [(String,String,String?)]{
+            let key=PaperAssetBrowseKey(presentation:presentation,read:read,generation:generation,role:role,query:query,category:category)
+            let projection=try await Task.detached{try PaperAssetBrowseProjection.make(snapshot,key:key)}.value
+            XCTAssertEqual(projection.rows,snapshot.search(query,role:role,category:category))
+            XCTAssertEqual(projection.total,snapshot.search(role:role).count)
+            XCTAssertEqual(projection.categories,Array(Set(snapshot.search(role:role).map(\.category))).sorted())
+            XCTAssertTrue(key.mayPublish(current:key,owner:owner,currentOwner:owner,active:true,blocked:false,cancelled:false))
+            XCTAssertFalse(key.mayPublish(current:key,owner:owner,currentOwner:UUID(),active:true,blocked:false,cancelled:false))
+            XCTAssertFalse(key.mayPublish(current:key,owner:owner,currentOwner:owner,active:false,blocked:false,cancelled:false))
+            XCTAssertFalse(key.mayPublish(current:key,owner:owner,currentOwner:owner,active:true,blocked:true,cancelled:false))
+            XCTAssertFalse(key.mayPublish(current:key,owner:owner,currentOwner:owner,active:true,blocked:false,cancelled:true))
+            let again=PaperAssetBrowseKey(presentation:presentation,read:read,generation:UUID(),role:role,query:query,category:category)
+            XCTAssertTrue(key.sameRead(as:again));XCTAssertNotEqual(key,again)
+            XCTAssertFalse(key.mayPublish(current:again,owner:owner,currentOwner:owner,active:true,blocked:false,cancelled:false))
+        }
+        let a=PaperAssetBrowseKey(presentation:presentation,read:read,generation:generation,role:"sticker",query:"é",category:nil)
+        let b=PaperAssetBrowseKey(presentation:presentation,read:read,generation:generation,role:"sticker",query:"e\u{301}",category:nil)
+        XCTAssertNotEqual(a,b);XCTAssertEqual(Set([a,b]).count,2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:root.path))
+    }
+    private enum PreviewGateError:Error{case timeout}
+    private final class PreviewGate:@unchecked Sendable{
+        private let lock=NSLock(),gates=[1:DispatchSemaphore(value:0),2:DispatchSemaphore(value:0),3:DispatchSemaphore(value:0),4:DispatchSemaphore(value:0)]
+        private var entered=Set<Int>(),active=0,peak=0
+        func run(_ id:Int)throws->Int{
+            lock.lock();entered.insert(id);active+=1;peak=max(peak,active);lock.unlock()
+            defer{lock.lock();active-=1;lock.unlock()}
+            guard gates[id]!.wait(timeout:.now()+15) == .success else{throw PreviewGateError.timeout}
+            return id
+        }
+        func release(_ id:Int){gates[id]!.signal()}
+        func state()->(Set<Int>,Int){lock.lock();defer{lock.unlock()};return (entered,peak)}
+    }
+    private func observePreview(_ predicate:@escaping ()async->Bool)async throws{
+        for _ in 0..<1000{if await predicate(){return};try await Task.sleep(nanoseconds:5_000_000)}
+        XCTFail("Expected actual preview gate transition not observed");throw PreviewGateError.timeout
+    }
+    func testTwoActualPreviewLanesRetainActivePermitAndCancelQueuedWork()async throws{
+        let lanes=PaperAssetPreviewLanes(),gate=PreviewGate()
+        defer{for i in 1...4{gate.release(i)}}
+        let a=Task.detached{try await lanes.run{try gate.run(1)}}
+        let b=Task.detached{try await lanes.run{try gate.run(2)}}
+        try await observePreview{gate.state().0==Set([1,2])}
+        let c=Task.detached{try await lanes.run{try gate.run(3)}}
+        try await observePreview{await lanes.queuedCount==1};c.cancel()
+        do{_ = try await c.value;XCTFail("Canceled queued worker ran")}catch is CancellationError{}
+        try await observePreview{await lanes.queuedCount==0}
+        a.cancel()
+        let d=Task.detached{try await lanes.run{try gate.run(4)}}
+        try await observePreview{await lanes.queuedCount==1}
+        XCTAssertEqual(gate.state().0,Set([1,2]));XCTAssertEqual(gate.state().1,2)
+        gate.release(1)
+        do{_ = try await a.value;XCTFail("Canceled active worker published")}catch is CancellationError{}
+        try await observePreview{gate.state().0==Set([1,2,4])}
+        gate.release(2);gate.release(4)
+        let bv=try await b.value,dv=try await d.value
+        XCTAssertEqual(bv,2);XCTAssertEqual(dv,4);XCTAssertEqual(gate.state().1,2)
+        let pending=await lanes.queuedCount;XCTAssertEqual(pending,0)
     }
 
     func testActualInterruptedPrivatePackStagesOnlyCleanOnExplicitInstall()throws{
@@ -158,7 +231,19 @@ final class PaperAssetCatalogTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:bookURL),noteBytes);XCTAssertEqual(try FileNotesStore(url:bookURL).snapshot().notes,[saved])
         XCTAssertFalse(try upgraded.remove(expected:local));XCTAssertTrue(try upgraded.remove(expected:conflict))
         XCTAssertFalse(FileManager.default.fileExists(atPath:oldDir.path))
-        let verified=try upgraded.install(from:officialURL);XCTAssertTrue(verified.installed);XCTAssertNil(verified.problem);XCTAssertEqual(verified.manifestSha256,digest)
+        let afterRemoval=try upgraded.snapshot(),availableNow=try XCTUnwrap(afterRemoval.packs.first(where:{$0.id==local.id}))
+        XCTAssertFalse(availableNow.installed);XCTAssertEqual(availableNow.manifestSha256,digest)
+        XCTAssertNotEqual(availableNow.manifestSha256,conflict.manifestSha256)
+        XCTAssertTrue(afterRemoval.confirmsRemoval(of:conflict,removed:true))
+        XCTAssertFalse(afterRemoval.confirmsRemoval(of:conflict,removed:false))
+        XCTAssertFalse(afterRemoval.confirmsRemoval(of:availableNow,removed:true))
+        let starter=try XCTUnwrap(afterRemoval.packs.first(where:{$0.bundled}))
+        XCTAssertFalse(afterRemoval.confirmsRemoval(of:starter,removed:true))
+        // Another actual store can install the verified collection before the
+        // first manager's next receipt; the same installed ID is not removed.
+        let concurrent=try PaperAssetCatalogStore(root:root,bundledDirectory:base.appendingPathComponent("starter"),availableManifest:available)
+        let verified=try concurrent.install(from:officialURL);XCTAssertTrue(verified.installed);XCTAssertNil(verified.problem);XCTAssertEqual(verified.manifestSha256,digest)
+        XCTAssertFalse(try upgraded.snapshot().confirmsRemoval(of:conflict,removed:true))
         XCTAssertEqual(try upgraded.loadSticker(XCTUnwrap(upgraded.snapshot().items.first(where:{$0.id=="fixture:official"}))).data,art)
         XCTAssertThrowsError(try upgraded.loadSticker(stale))
         let reopened=try FileNotesStore(url:bookURL).snapshot();XCTAssertEqual(reopened.notes,[saved])

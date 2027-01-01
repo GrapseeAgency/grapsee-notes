@@ -44,9 +44,11 @@ private fun validAssetText(value:String,max:Int)=value.isNotBlank()&&value.lengt
 private fun packId(value:String)=value.matches(Regex("[a-z0-9][a-z0-9-]{0,63}"))
 data class PaperAssetPackStatus(val id:String,val title:String,val entryCount:Int,val byteCount:Long,
     val manifestSha256:String?,val bundled:Boolean,val installed:Boolean,val problem:String?=null)
-data class PaperAssetCatalogSnapshot(val items:List<PaperAssetEntry>,val packs:List<PaperAssetPackStatus>){
+data class PaperAssetCatalogSnapshot(val items:List<PaperAssetEntry>,val packs:List<PaperAssetPackStatus>,val searchHints:PaperSearchHints=PaperSearchHints.empty){
+    private val prepared:PaperSearchIndex by lazy{PaperSearchIndex(items,searchHints)}
     fun search(query:String="",role:String?=null,category:String?=null):List<PaperAssetEntry> =
-        items.filter{(role==null||role in it.roles)&&(category==null||category==it.category)&&it.matches(query)}
+        if(query.isBlank())items.filter{(role==null||role in it.roles)&&(category==null||category==it.category)}
+        else prepared.find(query,role,category)
 }
 private data class AssetPackManifest(val id:String,val title:String,val entries:List<PaperAssetEntry>,val digest:String){
     val byteCount:Long get()=entries.sumOf{it.byteCount.toLong()}
@@ -121,8 +123,10 @@ class PaperAssetCatalogStore(
     private val bundledManifest:ByteArray,
     private val bundledOpen:(String)->InputStream,
     private val availableManifest:ByteArray?=null,
+    private val searchHints:PaperSearchHints=PaperSearchHints.empty,
     private val usableBytes:(Path)->Long={Files.getFileStore(it).usableSpace}
 ) {
+    constructor(root:Path,bundledManifest:ByteArray,bundledOpen:(String)->InputStream,availableManifest:ByteArray?,usableBytes:(Path)->Long):this(root,bundledManifest,bundledOpen,availableManifest,PaperSearchHints.empty,usableBytes)
     private data class Location(val entry:PaperAssetEntry,val pack:Path?)
     private data class Index(val snapshot:PaperAssetCatalogSnapshot,val locations:Map<String,List<Location>>)
     private var index:Index?=null
@@ -199,7 +203,7 @@ class PaperAssetCatalogStore(
         }
         available.forEach{known->if(known.id !in statuses)statuses[known.id]=known}
         val items=locations.values.map{it.first().entry}
-        return Index(PaperAssetCatalogSnapshot(items,statuses.values.toList()),locations)
+        return Index(PaperAssetCatalogSnapshot(items,statuses.values.toList(),searchHints),locations)
     }
     fun snapshot():PaperAssetCatalogSnapshot=synchronized(lock){scan().also{index=it}.snapshot}
     /** Load only the chosen asset, verify actual bytes on read, never decode
@@ -343,13 +347,15 @@ class PaperAssetCatalogStore(
 
     companion object {
         private val lock=Any()
+        @Volatile private var bundledHints:PaperSearchHints?=null
+        private fun hints(context:Context):PaperSearchHints=bundledHints?:synchronized(lock){bundledHints?:runCatching{context.assets.open("paper_asset_catalog/paper-asset-search-metadata-v1.json").use{PaperSearchHints.decode(readSmallAssetStream(it,8*1024*1024))}}.getOrDefault(PaperSearchHints.empty).also{bundledHints=it}}
         internal val magic="GRAPSEE-PAPER-PACK\n".toByteArray(Charsets.US_ASCII)
         fun open(context:Context):PaperAssetCatalogStore {
             val base="paper_asset_catalog/"
             val manifest=context.assets.open(base+"starter/manifest.json").use{readSmallAssetStream(it,PaperAssetPackLimits.manifestBytes)}
             val available=try{context.assets.open(base+"available-packs.json").use{readSmallAssetStream(it,PaperAssetPackLimits.manifestBytes)}}catch(_:java.io.FileNotFoundException){null}
             return PaperAssetCatalogStore(context.filesDir.toPath().resolve("paper-asset-packs"),manifest,
-                {name->context.assets.open(base+"starter/art/"+name)},available,
+                {name->context.assets.open(base+"starter/art/"+name)},available,searchHints=hints(context),
                 // Android FileStore access always throws SecurityException.
                 // Measure actual app-available bytes on our exact privately
                 // owned directory, after ensureRoot, with the native API.

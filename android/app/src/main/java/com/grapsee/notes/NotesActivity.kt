@@ -449,7 +449,28 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal fun setPaperIllustrations(value:Boolean){paperShowIllustrations=value;appearancePreferences.edit().putBoolean("paper-illustrations",value).apply()}
     internal fun setPaperEditorFormatting(value:Boolean){paperEditorFormatting=value;appearancePreferences.edit().putBoolean("paper-direct-formatting",value).apply()}
     internal fun setPaperOcrLanguage(value:String){if(value in setOf("eng","ben","eng+ben")){paperOcrLanguage=value;appearancePreferences.edit().putString("paper-ocr-language",value).apply()}}
-    private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json"))
+    internal val deskBridge=PaperDeskNoteBridge(app)
+    private val book = Notebook(app.filesDir.toPath().resolve("notes-v1.json")).also{it.deskBeforeWrite=deskBridge::before}
+    internal fun <T> withExactDeskNotebook(expected:NotebookSnapshot,action:()->T):T=book.withDeskExpected(expected,action)
+    internal fun linkDeskChecklistRows(expected:NotebookSnapshot,n:Note,expectedRev:Long){
+        if(busy||!readable||snapshot()!=expected||expandedDestination!=ExpandedDestination.DraftDesk)return
+        val database=PaperDeskDatabase.get(getApplication<Application>())
+        perform("link-checklist-rows",n.id){val out=withContext(Dispatchers.IO){book.withDeskExpected(expected){
+            require(database.currentRevision()==expectedRev);book.linkOrdinaryRows(expected,n).also{deskBridge.reconcile(it)}
+        }};publish(out)}
+    }
+    internal fun applyDeskTask(expected:NotebookSnapshot,n:Note,id:String,stage:String,due:String?,deskRev:Long){
+        if(busy||!readable||snapshot()!=expected||expandedDestination!=ExpandedDestination.DraftDesk)return
+        val database=PaperDeskDatabase.get(getApplication<Application>())
+        perform("desk-task",id){
+            val next=withContext(Dispatchers.IO){book.withDeskExpected(expected){
+                require(database.currentRevision()==deskRev);val t=deskBridge.tasks(n).single{it.id==id}
+                if(t.checked==(stage=="done")){deskBridge.setTaskMeta(n,deskRev,id,stage,due);expected}
+                else{val out=book.setDeskTask(expected,n,t.line,stage,due,id);deskBridge.reconcile(out);out}
+            }};publish(next)
+        }
+    }
+
     internal val paperNotebookExport=PaperNotebookExportController(app,book,viewModelScope)
     private var pendingNotebookExportPicker:String?
         get()=savedState["paper.notebook-export-picker"]
@@ -513,6 +534,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     internal var noteCatalog by mutableStateOf<NotePersonalizationCatalog?>(null);private set
     internal fun noteTheme(index:Int?):NoteTheme?=noteCatalog?.themes?.firstOrNull{it.index==index}
     var noteCatalogError by mutableStateOf<String?>(null);private set
+    internal var paperTemplateRecipes by mutableStateOf<Map<String,PaperTemplateRecipe>>(emptyMap());private set
     private fun loadNoteCatalog(){
         viewModelScope.launch{
             try{
@@ -520,6 +542,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                     val bytes=getApplication<Application>().assets.open("note-personalization.json").use{it.readBytes()}
                     val json=Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
                     parseNotePersonalizationCatalog(json)
+                }
+                val actual=noteCatalog?:return@launch
+                paperTemplateRecipes=withContext(Dispatchers.IO){
+                    val json=getApplication<Application>().assets.open("template-definitions-v1.json").use{it.readBytes()}
+                    loadPaperTemplateRecipes(json,actual.templates+paperAdditionalTemplates)
                 }
                 noteCatalogError=null
             }catch(e:CancellationException){throw e}
@@ -912,10 +939,34 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         refreshLiveAttachmentReferences()
         error=null
     }
+    internal fun changeDocumentVisuals(expected:Draft,owner:Any,change:(PaperDocumentVisuals)->PaperDocumentVisuals):Boolean{
+        if(homeDeleteRouteOwner!==owner||draft!==expected||busy||saveRequested||isRecordingVoice)return false
+        val next=runCatching{change(expected.documentVisuals).also{it.checked()}}.getOrNull()?:return false
+        if(next==expected.documentVisuals)return false
+        val proposed=expected.copy(documentVisuals=next,hideCover=if(next.cover!=null&&next.cover!=expected.documentVisuals.cover)null else expected.hideCover)
+        if(runCatching{PaperVisualTable.encode(listOfNotNull(next,expected.original?.documentVisuals))}.isFailure)return false
+        return editDraft{proposed}
+    }
     private fun editDraft(change:(Draft)->Draft):Boolean{
         if(busy||draft==null)return false
         val old=draft?:return false
-        val next=change(old)
+        val changed=change(old)
+        if(old.checklistRows!=null&&changed.body!=old.body&&(paperCanonicalTasks(changed.body)?.size?:0)>4096){error="This tracked checklist supports up to 4,096 rows.";return false}
+        val proposed=if(old.body!=changed.body&&old.checklistRows!=null&&old.checklistRows===changed.checklistRows)changed.copy(checklistRows=null)else changed
+        val next=if(proposed.body!=old.body&&old.templatePresentation!=null&&
+            old.templatePresentation===proposed.templatePresentation&&old.templatePresentation.layoutAttached){
+            val shape=old.templatePresentation
+            val edit=resolveRichReplacement(old.body,proposed.body)
+            val ranges=shape.fieldRanges(old.body).orEmpty()
+            val field=ranges.entries.singleOrNull{(_,w)->edit.oldStart>=w.first&&edit.oldEnd<=w.second}
+            val actual=field?.let{(id,w)->
+                val newEnd=proposed.body.length-(old.body.length-w.second)
+                if(newEnd<w.first)null else shape.replacingField(id,old.body.substring(w.first,w.second),proposed.body.substring(w.first,newEnd),old.body,old.runs)?.third
+            }
+            proposed.copy(templatePresentation=actual?:shape.detached())
+        }else proposed
+        if(next.checklistRows?.valid(next.body,next.checklist,next.templatePresentation?.layoutAttached==true)==false)return false
+        if(next.templatePresentation?.isValid(next.body)==false){error="The template changed. Your writing is unchanged.";return false}
         if(next==old)return true
         if(next.rich&&!validRichRuns(next.body,next.runs)){
             error="The requested formatting could not be applied. Your draft is unchanged.";return false
@@ -1351,6 +1402,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             previousCustomCoverCandidate?.takeIf{previousCustomCoverDraftId==id}
     }
     private var customCoverCandidateDraftId:String?=null
+    private data class StagedPaperOriginal(val draftId:String,val owner:Any,val candidate:CustomNoteCover,val visual:PaperVisualRef)
+    private var stagedPaperOriginal:StagedPaperOriginal?=null
     // Keep the actual previous staged image eligible to Apply if a deliberate
     // replacement picker is cancelled or fails. Do not republish it to the
     // chooser and override a manually selected preset.
@@ -1377,7 +1430,24 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!current()||"cover" !in entry.roles||cover.width!=entry.width||cover.height!=entry.height)return false
         val authenticated=withContext(Dispatchers.Default){cover.isValid&&paperAssetSha256(cover.bytes())==entry.sha256}
         if(!authenticated||!current())return false
+        // For bundled/installed originals the ordinary catalog chooser must select
+        // the same original as the dedicated picker. The legacy thumbnail is
+        // only retained for compatibility, never enlarged in place of original art.
+        val original=try{withContext(Dispatchers.IO){
+            val store=PaperOriginalCoverLibrary(getApplication<Application>())
+            val row=store.rows().singleOrNull{it.id==entry.id}
+            row?.let{
+                require(it.sha==entry.sourceSHA256)
+                val source=requireNotNull(store.original(it))
+                paperCreateVisual(source,it.type,it.title,it.id).also{v->require(v.source.sha==it.sha&&v.sourceWidth==it.width&&v.sourceHeight==it.height)}
+            }
+        }}catch(e:CancellationException){throw e}catch(_:Exception){
+            if(current())customCoverImportError="Could not read this original artwork. Your cover was not changed."
+            return false
+        }
+        if(!current())return false
         // This is only a staged current editor candidate, never a note write.
+        stagedPaperOriginal=original?.let{StagedPaperOriginal(request.draft.draftId,request.owner,cover,it)}
         pendingCustomCover=cover;customCoverCandidateDraftId=request.draft.draftId
         previousCustomCoverCandidate=null;previousCustomCoverDraftId=null
         customCoverCandidateRevision++;savedState["editor.coverCandidateRevision"]=customCoverCandidateRevision
@@ -1395,7 +1465,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         coverRequestDraftId=null;coverRequestToken=null
     }
     internal fun clearPendingCustomCover(){
-        catalogCoverRequest=null
+        stagedPaperOriginal=null;catalogCoverRequest=null
         customCoverGeneration++
         customCoverImportJob?.cancel();customCoverImportJob=null
         val ticket=pendingMediaTicket?.takeIf{it.kind=="cover"}
@@ -1458,12 +1528,11 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         customCoverImportBusy=true
         customCoverImportJob=viewModelScope.launch{
             var failure:String?=null
-            val normalized=try{
-                withContext(Dispatchers.IO){
-                    normalizeCustomNoteCover(getApplication<Application>(),uri)
-                }
+            val gathered=try{
+                withContext(Dispatchers.IO){normalizePaperDeviceCover(getApplication<Application>(),uri)}
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){failure="This image could not be opened. Choose another photo.";null}
+            val normalized=gathered?.first
             if(generation!=customCoverGeneration||coverRequestDraftId!=id||coverRequestToken!=token)return@launch
             if(pendingMediaTicket?.token!=token||draft?.draftId?.let{it!=id}==true){
                 clearCoverRequest();customCoverImportBusy=false
@@ -1471,7 +1540,8 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 return@launch
             }
             clearCoverRequest()
-            if(normalized!=null){
+            if(gathered!=null){
+                stagedPaperOriginal=StagedPaperOriginal(id,homeDeleteRouteOwner,gathered.first,gathered.second)
                 previousCustomCoverCandidate=null;previousCustomCoverDraftId=null
                 customCoverCandidateRevision++
                 savedState["editor.coverCandidateRevision"]=customCoverCandidateRevision
@@ -1509,8 +1579,16 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(custom!=null&&custom!=current.customCover&&!candidateMatches){
             customCoverImportError="Choose an image for this note before applying it.";return false
         }
-        val next=current.withCover(index,custom)?:run{
+        val base=current.withCover(index,custom)?:run{
             customCoverImportError="This cover is not valid. Choose another image.";return false
+        }
+        val original=if(custom!=null&&index==null){
+            stagedPaperOriginal?.takeIf{candidateMatches&&it.owner===homeDeleteRouteOwner&&it.draftId==current.draftId&&it.candidate==custom}?.visual
+                ?:current.documentVisuals.cover?.takeIf{!candidateMatches&&custom==current.customCover}
+        }else null
+        val next=if(original==null)base else base.copy(documentVisuals=base.documentVisuals.copy(cover=original))
+        if(original!=null&&runCatching{PaperVisualTable.encode(listOfNotNull(next.documentVisuals,current.original?.documentVisuals))}.isFailure){
+            customCoverImportError="This cover exceeds the note's media limit. Your earlier cover was kept.";return false
         }
         if(!editDraft{next})return false
         clearPendingCustomCover()
@@ -2100,9 +2178,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     }
     fun changeTitle(s:String):Boolean=editDraft{it.copy(title=s)}
     fun changeBody(s:String){changeRichBody(s)}
-    fun changeRichBody(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null):RichWritingChange?{
+    fun changeRichBody(text:String,editStart:Int?=null,editEnd:Int?=null,newSelectionStart:Int?=null,newSelectionEnd:Int?=null,taskOwner:Draft?=null,taskLine:Int?=null,virtual:Boolean=false):RichWritingChange?{
         val old=draft?:return null
-        if(busy||old.body==text)return null
+        if((taskOwner!=null&&(taskOwner.draftId!=old.draftId||taskOwner.body!=old.body||taskOwner.checklistRows!=old.checklistRows))||busy||old.body==text)return null
         val result=if(!old.checklist)replaceRichWritingText(old.body,text,old.runs,pendingRichStyles,editStart,editEnd,newSelectionStart,newSelectionEnd)
             else {
                 val changed=replaceRichText(old.body,text,old.runs,pendingRichStyles,editStart,editEnd)
@@ -2110,10 +2188,42 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
                 val selection=richSelectionBounds(text,newSelectionStart?:caret,newSelectionEnd?:caret)
                 RichWritingChange(changed.text,changed.runs,pendingRichStyles,selection.first,selection.second)
             }
-        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        if(!editDraft{paperRowsEdit(it,it.copy(body=result.text,runs=result.runs,richVersion=1),if(taskLine==null)"prose"else if(virtual)"append"else "edit",taskLine?:-1)})return null
         pendingRichStyles=result.pending
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result
+    }
+    internal fun changePaperBookRows(expected:Draft,removeId:String?=null):Boolean{
+        if(busy||draft!=expected)return false
+        val shape=expected.templatePresentation?:return false
+        val update=if(removeId==null)paperAddReadingEntry(shape,expected.body,expected.runs)
+            else paperRemoveReadingEntry(shape,expected.body,expected.runs,removeId)
+        return update!=null&&editDraft{it.copy(body=update.body,runs=update.runs,templatePresentation=update.shape)}
+    }
+    internal fun changePaperTemplateState(expected:Draft,shape:PaperTemplatePresentation):Boolean{
+        val live=draft?:return false;val prior=live.templatePresentation?:return false
+        if(live!=expected||!prior.layoutAttached||shape.copy(selectedMonth=prior.selectedMonth,completedDates=prior.completedDates,ratings=prior.ratings,hiddenDefaultMedia=prior.hiddenDefaultMedia)!=prior||!shape.isValid(live.body))return false
+        return editDraft{it.copy(templatePresentation=shape)}
+    }
+    internal fun changePaperTemplateField(expected:Draft,field:PaperVisibleTemplateField,old:String,next:String,
+        start:Int?,end:Int?,selA:Int,selB:Int):PaperTemplateFieldEditResult?{
+        val live=draft?:return null;val prior=live.templatePresentation?:return null
+        if(live!=expected||field!=paperVisibleTemplateField(prior,live.body,field.field.id)||old!=field.visible)return null
+        val result=paperReplaceTemplateField(live.body,live.runs,
+            PaperTemplateEditWindow(field.field.id,field.origin,field.start+field.raw.length),old,next,pendingRichStyles,start,end,selA,selB)?:return null
+        val raw=field.raw.take(field.hidden)+result.fieldText
+        val after=prior.replacingField(field.field.id,field.raw,raw,live.body,live.runs)?.third?:return null
+        if(!editDraft{it.copy(body=result.body,runs=result.runs,templatePresentation=after,richVersion=1)})return null
+        pendingRichStyles=result.pending;richSelectionStart=field.origin+result.selectionStart;richSelectionEnd=field.origin+result.selectionEnd
+        return result
+    }
+    internal fun togglePaperTemplateTask(expected:Draft,f:PaperVisibleTemplateField):Boolean{
+        val shape=expected.templatePresentation?:return false
+        if(draft!=expected||f.task==null||f!=paperVisibleTemplateField(shape,expected.body,f.field.id))return false
+        val line=expected.body.substring(0,f.start).count{it=='\n'}
+        val replacement=changeChecklistLine(expected.body,line){it.copy(checked=!it.checked)}
+        if(replacement==expected.body)return false
+        return editDraft{it.copy(body=replacement,runs=replaceRichText(it.body,replacement,it.runs).runs)}
     }
     fun changeFolder(id:String?):Boolean=(id==null||folders.any{it.id==id})&&editDraft{it.copy(folderId=id)}
     fun changeArtwork(index:Int?){changeCover(index,null)}
@@ -2127,19 +2237,20 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun changeNoteTheme(index:Int?){changeNoteAppearance(index,null,null)}
     fun changePaperColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,color,current.penColor)}
     fun changePenColor(color:String?){val current=draft?:return;changeNoteAppearance(current.themeIndex,current.paperColor,color)}
-    internal fun beginPaperTemplate(template:NoteTemplate,originPage:String):Boolean{
+    internal fun beginPaperTemplate(template:NoteTemplate,originPage:String,prepared:PaperPreparedTemplate?=null):Boolean{
         if(expandedDestination!=ExpandedDestination.Templates||visiblePageStateKey!=originPage||
             busy||!readable||draft!=null||!validNoteTemplate(template))return false
         if(offerRecovery())return false
         val folder=(expandedStack.lastOrNull{it is ExpandedDestination.Folder} as? ExpandedDestination.Folder)?.id?:activeFolder
         val base=newDraftAtCapturedFolder(folder,folders)?:run{error=missingNoteOriginFolderMessage;return false}
-        val actual=applyNoteTemplate(base,template,false)?:return false
+        val actual=if(prepared==null)applyNoteTemplate(base,template,false) else if(prepared.recipe==paperTemplateRecipes[template.id]&&prepared.recipe.original==template)prepared.apply(base,false) else null
+        if(actual==null)return false
         beginDraft(actual);resetRichTyping();return true
     }
-    fun applyTemplate(template:NoteTemplate,replaceConfirmed:Boolean=false):Boolean{
+    internal fun applyTemplate(template:NoteTemplate,replaceConfirmed:Boolean=false,prepared:PaperPreparedTemplate?=null):Boolean{
         val current=draft?:return false
         if(busy||isRecordingVoice)return false
-        val replacement=applyNoteTemplate(current,template,replaceConfirmed)
+        val replacement=if(prepared==null)applyNoteTemplate(current,template,replaceConfirmed) else if(prepared.recipe==paperTemplateRecipes[template.id]&&prepared.recipe.original==template)prepared.apply(current,replaceConfirmed) else null
         if(replacement==null){
             error=if(current.hasWrittenContent&&!replaceConfirmed)"Confirm before replacing your written title and text." else "This template is unavailable."
             return false
@@ -2177,7 +2288,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val current=draft?:return null
         if(busy)return null
         val result=applyRichLinkCore(current.body,current.runs,pendingRichStyles,url,start,end,slashStart,slashEnd,expectedSlash)?:return null
-        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        if(!editDraft{paperRowsEdit(it,it.copy(body=result.text,runs=result.runs,richVersion=1),"prose")})return null
         pendingRichStyles=result.pending
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result.selectionStart..result.selectionEnd
@@ -2206,14 +2317,14 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val current=draft?:return false
         if(current.checklist||busy)return false
         val projected=convertRichWritingToChecklist(current.body,current.runs,slashStart,slashEnd,expectedSlash)?:return false
-        if(!editDraft{it.copy(body=projected.text,runs=projected.runs,checklist=true,richVersion=1)})return false
+        if(!editDraft{paperRowsEdit(it,it.copy(body=projected.text,runs=projected.runs,checklist=true,richVersion=1),"convert")})return false
         resetRichTyping();return true
     }
     fun insertChecklistParagraphAfter(taskLine:Int,slashStart:Int?=null,slashEnd:Int?=null,expectedSlash:String?=null):Int?{
         val current=draft?:return null
         if(!current.checklist||busy)return null
         val changed=insertRichChecklistParagraphAfter(current.body,current.runs,taskLine,slashStart,slashEnd,expectedSlash)?:return null
-        if(!editDraft{it.copy(body=changed.text,runs=changed.runs,richVersion=1)})return null
+        if(!editDraft{paperRowsEdit(it,it.copy(body=changed.text,runs=changed.runs,richVersion=1),"prose")})return null
         resetRichTyping();richSelectionStart=changed.selectionStart;richSelectionEnd=changed.selectionEnd
         return changed.selectionStart
     }
@@ -2221,7 +2332,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val current=draft?:return null
         if(!current.checklist||busy)return null
         val result=enterRichChecklistTask(current.body,current.runs,taskLine,rawSelectionStart,rawSelectionEnd,expectedTaskText)?:return null
-        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        if(!editDraft{paperRowsEdit(it,it.copy(body=result.text,runs=result.runs,richVersion=1),"enter",taskLine)})return null
         resetRichTyping();richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result.selectionStart
     }
@@ -2233,7 +2344,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(!current.checklist||busy||current.body==text)return null
         val result=replaceRichChecklistProseText(current.body,text,current.runs,pendingRichStyles,
             editStart,editEnd,newSelectionStart,newSelectionEnd)?:return null
-        if(!editDraft{it.copy(body=result.text,runs=result.runs,richVersion=1)})return null
+        if(!editDraft{paperRowsEdit(it,it.copy(body=result.text,runs=result.runs,richVersion=1),"prose")})return null
         pendingRichStyles=result.pending
         richSelectionStart=result.selectionStart;richSelectionEnd=result.selectionEnd
         return result
@@ -2242,12 +2353,12 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         val before=draft?:return
         if(!before.checklist)return
         val changed=changeRichChecklistIntro(before.body,before.runs,text,pendingRichStyles,editStart,editEnd)
-        if(editDraft{it.copy(body=changed.text,runs=changed.runs)}&&newSelectionStart!=null&&newSelectionEnd!=null){
+        if(editDraft{paperRowsEdit(it,it.copy(body=changed.text,runs=changed.runs),"prose")}&&newSelectionStart!=null&&newSelectionEnd!=null){
             val selection=richSelectionBounds(text,newSelectionStart,newSelectionEnd)
             richSelectionStart=selection.first;richSelectionEnd=selection.second
         }
     }
-    fun toggleDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(checked=!task.checked)})}}
+    fun toggleDraftChecklist(lineIndex:Int){editDraft{d->paperRowsEdit(d,remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(checked=!task.checked)}),"toggle",lineIndex)}}
     fun addDraftChecklist(text:String){
         val clean=text.replace("\n"," ").replace("\r"," ")
         if(clean.isBlank())return
@@ -2255,30 +2366,31 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
             val placeholder=draftChecklistLines(d.body).firstOrNull{!it.second.checked&&it.second.text.isBlank()}
             val body=if(placeholder!=null)changeChecklistLine(d.body,placeholder.first){it.copy(text=clean)}
                 else listOf(d.body.trimEnd('\n'),"- [ ] "+clean).filter{it.isNotEmpty()}.joinToString("\n")
-            remapDraftBody(d,body)
+            paperRowsEdit(d,remapDraftBody(d,body),if(placeholder!=null)"edit"else "append",placeholder?.first?:-1)
         }
     }
-    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(text=text)},typing=true)}}
+    fun editDraftChecklist(lineIndex:Int,text:String){editDraft{d->paperRowsEdit(d,remapDraftBody(d,changeChecklistLine(d.body,lineIndex){task->task.copy(text=text)},typing=true),"edit",lineIndex)}}
     fun moveDraftChecklist(lineIndex:Int,direction:Int){editDraft{d->
-        val moved=moveRichChecklistLine(d.body,d.runs,lineIndex,direction);d.copy(body=moved.text,runs=moved.runs)
+        val lin=draftChecklistLines(d.body).map{it.first};val dst=lin.getOrNull(lin.indexOf(lineIndex)+(if(direction<0)-1 else 1))?:return@editDraft d
+        val moved=moveRichChecklistLine(d.body,d.runs,lineIndex,direction);paperRowsEdit(d,d.copy(body=moved.text,runs=moved.runs),"move",lineIndex,dst)
     }}
     fun moveDraftChecklistTo(sourceLine:Int,targetLine:Int){editDraft{d->
-        val moved=moveRichChecklistTo(d.body,d.runs,sourceLine,targetLine);d.copy(body=moved.text,runs=moved.runs)
+        val moved=moveRichChecklistTo(d.body,d.runs,sourceLine,targetLine);paperRowsEdit(d,d.copy(body=moved.text,runs=moved.runs),"move",sourceLine,targetLine)
     }}
     internal fun setPaperChecklistDue(due:Long?):Boolean=editDraft{it.copy(checklistDueAt=due)}
     internal fun clearPaperCompletedChecklist():Boolean=editDraft{d->
         var result=d
-        draftChecklistLines(d.body).filter{it.second.checked}.map{it.first}.sortedDescending().forEach{line->result=remapDraftBody(result,changeChecklistLine(result.body,line){null})};result
+        draftChecklistLines(d.body).filter{it.second.checked}.map{it.first}.sortedDescending().forEach{line->result=paperRowsEdit(result,remapDraftBody(result,changeChecklistLine(result.body,line){null}),"remove",line)};result
     }
     internal fun sortPaperChecklist(sort:Int):Boolean=editDraft{d->
         val all=draftChecklistLines(d.body);val rows=all.filter{it.second.text.isNotBlank()}
         val order=(when(sort){0->rows.sortedBy{it.second.checked};1->rows.sortedBy{it.second.text.lowercase(java.util.Locale.ROOT)};else->rows.sortedByDescending{it.second.text.lowercase(java.util.Locale.ROOT)}})+all.filter{it.second.text.isBlank()}
         val slots=all.map{it.first}.sorted();val live=all.map{it.first}.toMutableList()
         var result=d
-        order.forEachIndexed{i,row->val current=live.indexOf(row.first);if(current!=i&&current>=0){val moved=moveRichChecklistTo(result.body,result.runs,slots[current],slots[i]);result=result.copy(body=moved.text,runs=moved.runs);live.add(i,live.removeAt(current))}}
+        order.forEachIndexed{i,row->val current=live.indexOf(row.first);if(current!=i&&current>=0){val moved=moveRichChecklistTo(result.body,result.runs,slots[current],slots[i]);result=paperRowsEdit(result,result.copy(body=moved.text,runs=moved.runs),"move",slots[current],slots[i]);live.add(i,live.removeAt(current))}}
         result
     }
-    fun removeDraftChecklist(lineIndex:Int){editDraft{d->remapDraftBody(d,changeChecklistLine(d.body,lineIndex){null})}}
+    fun removeDraftChecklist(lineIndex:Int){editDraft{d->paperRowsEdit(d,remapDraftBody(d,changeChecklistLine(d.body,lineIndex){null}),"remove",lineIndex)}}
     fun removeDraftAttachment(id:String){editDraft{it.copy(attachments=it.attachments.filterNot{a->a.id==id})}}
     internal fun paperScanHandoffToken(draftId:String):String?=pendingMediaTicket?.takeIf{
         it.draftId==draftId&&it.kind=="scan"&&pendingScanToken==null&&pendingScanPath==null&&handoffRecord?.ticket==it
@@ -2474,9 +2586,9 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
         if(collections.none{it.id==id})return
         mutate("delete-collection",id){book.deleteCollection(it,id)}
     }
-    fun toggleChecklist(id:String,lineIndex:Int) {
-        if(notes.none{it.id==id})return
-        mutate("toggle-checklist",id+":"+lineIndex){book.toggleChecklist(it,id,lineIndex)}
+    fun toggleChecklist(id:String,lineIndex:Int,expected:Note?=null) {
+        if(notes.none{it.id==id&&(expected==null||expected==it)})return
+        mutate("toggle-checklist",id+":"+lineIndex){if(expected!=null&&expected !in it.notes)throw NotebookChanged();book.toggleChecklist(it,id,lineIndex)}
     }
     internal fun removePaperAttachments(expected:NotebookSnapshot,selected:List<Pair<String,String>>):Boolean{
         if(!readable||busy||snapshot()!=expected||selected.isEmpty())return false
@@ -2490,7 +2602,7 @@ class NotesModel(app: Application, private val savedState:SavedStateHandle) : An
     fun shareNote(id:String) {
         val note=notes.firstOrNull{it.id==id}?:return
         val context=getApplication<Application>()
-        val shareBody=listOf(plainShareNoteBody(note),paperStickerTextDisclosure(note)).filter{it.isNotBlank()}.joinToString("\n\n")
+        val shareBody=listOf(plainShareNoteBody(note),paperTemplateTypedText(note.templatePresentation),paperTemplateImageDisclosure(note),paperStickerTextDisclosure(note)).filter{it.isNotBlank()}.joinToString("\n\n")
         val send=Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT,note.displayTitle)
             .putExtra(Intent.EXTRA_TEXT,listOf(note.title,shareBody).filter{it.isNotBlank()}.joinToString("\n\n"))

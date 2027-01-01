@@ -1026,7 +1026,67 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("paper-appearance-text-size");menuText("System")
         action("paper-appearance-default-view");menuText("Grid")
         action("paper-appearance-covers");action("paper-appearance-illustrations")
-        action("paper-appearance-style");menuText("Original Grapsee");wait("new-note")
+        // The actual Appearance page remains available in either design
+        // system. Its real style Menu is inside one current native owner,
+        // and selecting Original does not itself navigate away.
+        func scopedPage(_ id:String)->XCUIElement{
+            let q=app.otherElements.matching(identifier:id),page=q.firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout:35),id)
+            XCTAssertEqual(q.count,1);XCTAssertEqual(app.state,.runningForeground)
+            return page
+        }
+        func within(_ outer:CGRect,_ inner:CGRect)->Bool{
+            !outer.isNull && !outer.isEmpty && !inner.isNull && !inner.isEmpty &&
+            [outer.minX,outer.minY,outer.maxX,outer.maxY,inner.minX,inner.minY,inner.maxX,inner.maxY].allSatisfy{$0.isFinite} &&
+            inner.minX>=outer.minX-0.5 && inner.minY>=outer.minY-0.5 &&
+            inner.maxX<=outer.maxX+0.5 && inner.maxY<=outer.maxY+0.5
+        }
+        func scopedButton(_ page:XCUIElement,_ id:String,scrolling:Bool=false)->XCUIElement{
+            let q=page.buttons.matching(identifier:id),item=q.firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout:35),id);XCTAssertEqual(q.count,1)
+            func fullActual(_ viewport:CGRect)->Bool{
+                item.exists && item.isEnabled && item.isHittable && item.frame.width>=43.99 && item.frame.height>=43.99 &&
+                within(app.frame,item.frame) && within(viewport,item.frame)
+            }
+            if scrolling{
+                let scrolls=page.scrollViews
+                XCTAssertEqual(scrolls.count,1,"Actual current Appearance owns its one real scroll")
+                let scroll=scrolls.firstMatch
+                for _ in 0..<6{
+                    if fullActual(scroll.frame){break}
+                    XCTAssertTrue(scroll.exists&&scroll.isHittable)
+                    if item.frame.minY<scroll.frame.minY{scroll.swipeDown()}else{scroll.swipeUp()}
+                }
+                XCTAssertTrue(fullActual(scroll.frame),"Actual full style Menu must fit its own current Appearance viewport")
+            }else{XCTAssertTrue(fullActual(page.frame),id)}
+            XCTAssertEqual(q.count,1);XCTAssertTrue(page.exists&&item.isEnabled&&item.isHittable)
+            return item
+        }
+        let appearance=scopedPage("paper-appearance")
+        let style=scopedButton(appearance,"paper-appearance-style",scrolling:true)
+        XCTAssertEqual(style.label,"Grapsee Paper");style.tap()
+        let choices=app.buttons.matching(NSPredicate(format:"label == %@","Original Grapsee")),choice=choices.firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout:25));XCTAssertEqual(choices.count,1)
+        XCTAssertTrue(choice.isEnabled&&choice.isHittable);choice.tap()
+        let selected=appearance.buttons.matching(identifier:"paper-appearance-style").firstMatch
+        let choiceApplied=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label == %@","Original Grapsee"),object:selected)
+        XCTAssertEqual(XCTWaiter.wait(for:[choiceApplied],timeout:35),.completed)
+        scopedButton(appearance,"paper-page-back").tap()
+        let settings=scopedPage("paper-settings");scopedButton(settings,"paper-page-back").tap()
+        // Legacy More has its own genuine Notes rail. Do not infer Legacy
+        // from the shared new-note ID or from an assumed automatic route.
+        let legacyNotes=app.buttons.matching(identifier:"tab-notes")
+        XCTAssertTrue(legacyNotes.firstMatch.waitForExistence(timeout:35));XCTAssertEqual(legacyNotes.count,1)
+        let notes=legacyNotes.firstMatch
+        XCTAssertTrue(notes.isEnabled&&notes.isHittable&&within(app.frame,notes.frame))
+        XCTAssertGreaterThanOrEqual(notes.frame.width,43.99);XCTAssertGreaterThanOrEqual(notes.frame.height,43.99)
+        notes.tap()
+        let legacyHome=app.buttons.matching(identifier:"new-note"),legacyQuick=app.buttons.matching(identifier:"floating-new-note")
+        XCTAssertTrue(legacyHome.firstMatch.waitForExistence(timeout:35));XCTAssertEqual(legacyHome.count,1)
+        XCTAssertTrue(legacyHome.firstMatch.isEnabled&&legacyHome.firstMatch.isHittable)
+        XCTAssertTrue(legacyQuick.firstMatch.waitForExistence(timeout:25),"Actual Legacy-only native Home control")
+        XCTAssertEqual(legacyQuick.count,1)
+        XCTAssertFalse(app.buttons.matching(identifier:"paper-tab-create").firstMatch.exists)
         proof("settings-functional","Real More/Settings/Appearance native controls, genuine miniature-card theme choices, shared actual pinned/recent ranking without duplicates, separate theme modes, grid/text size/covers/illustrations profile preferences persist on native restart, Original Grapsee retained; actual notebook still intact (independent persisted notebook validation).")
     }
     private func actualWorkFolder(){
@@ -1134,7 +1194,7 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertEqual(el("note-title").value as? String,title);XCTAssertTrue((el("note-body").value as? String)?.contains(bodyAnchor)==true)
         XCTAssertTrue(el("editor-folder").label.contains(work ? "Work":"All notes"))
         action("editor-save");absent("note-title");wait("paper-template-section-0")
-        action("paper-page-back");wait("paper-create-page");action("paper-create-close");originReturn(work)
+        action("paper-template-back");wait("paper-create-page");action("paper-create-close");originReturn(work)
     }
     private func originFolder(_ work:Bool,_ name:String){
         originStart(work);action("paper-create-folder");wait("expanded-create-folder");wait("paper-folder-location")
@@ -1194,10 +1254,18 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:20),.completed)
         proof("permission-allow",message)
     }
-    private func findReminder()->String{
-        let status=app.descendants(matching:.any).matching(NSPredicate(format:"identifier BEGINSWITH %@","paper-notification-status-")).firstMatch
-        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label CONTAINS[c] %@","Scheduled"),object:status)
+    private func findReminder(repeating:Bool)->String{
+        // Require the exact existing truthful status for this actual
+        // one-shot or native weekly notification. The original parser
+        // still independently validates the OS pending request/timing.
+        let owner=app.otherElements.matching(identifier:"paper-notifications-page")
+        XCTAssertTrue(owner.firstMatch.waitForExistence(timeout:25));XCTAssertEqual(owner.count,1)
+        let statuses=owner.firstMatch.staticTexts.matching(NSPredicate(format:"identifier BEGINSWITH %@","paper-notification-status-"))
+        let label=repeating ? "Repeating reminder confirmed on this device":"Scheduled on this device"
+        let matching=statuses.matching(NSPredicate(format:"label == %@",label)),status=matching.firstMatch
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND label == %@",label),object:status)
         XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:35),.completed)
+        XCTAssertEqual(matching.count,1);XCTAssertEqual(statuses.count,1);XCTAssertEqual(status.label,label)
         let id=String(status.identifier.dropFirst("paper-notification-status-".count));XCTAssertNotNil(UUID(uuidString:id))
         return id
     }
@@ -1266,13 +1334,13 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         action("paper-reminder-confirm");allowNotification();wait("expanded-detail")
         action("detail-remind");wait("paper-reminder-confirm");capture("23")
         action("paper-reminder-confirm");wait("expanded-detail")
-        home();action("paper-notifications");wait("paper-notifications-page");reminderID=findReminder();capture("19")
+        home();action("paper-notifications");wait("paper-notifications-page");reminderID=findReminder(repeating:false);capture("19")
         let first=requireReminderID();action("paper-notification-open-"+first);wait("expanded-detail")
         XCTAssertEqual(el("detail-title-resting").label,"Launch checklist")
         action("detail-remind");action("paper-reminder-repeat");menuText("Every week")
         action("paper-reminder-alert");menuText("15 minutes before");action("paper-reminder-confirm");wait("expanded-detail")
         app.terminate();app.launch();home();action("paper-notifications");wait("paper-notifications-page")
-        let recurring=findReminder();XCTAssertNotEqual(first,recurring)
+        let recurring=findReminder(repeating:true);XCTAssertNotEqual(first,recurring)
         action("paper-notification-cancel-"+recurring);waitMissing("paper-notification-"+recurring)
         proof("reminder-calendar-functional","Explicit actual disposable permission, future one-shot local notification, same plan confirmation and genuine future 0-unread inbox; real note opens, real weekly and early alert recurrence, durable reopening and cancel. Independent actual OS pending request/time/cancellation proof required; no simulated delivery or clock override.")
     }

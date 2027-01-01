@@ -7,7 +7,8 @@ let package = Package(
     products: [.library(name: "NotesCore", targets: ["NotesCore"])],
     targets: [
         .systemLibrary(name: "CZlib", pkgConfig: "zlib"),
-        .target(name: "NotesCore", dependencies: ["CZlib"], resources: [.process("Resources")]),
+        .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3"),
+        .target(name: "NotesCore", dependencies: ["CZlib","CSQLite"], resources: [.process("Resources")]),
         .testTarget(name: "NotesCoreTests", dependencies: ["NotesCore"], resources: [.copy("ArtworkFixture")])
     ]
 )

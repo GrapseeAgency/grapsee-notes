@@ -93,11 +93,96 @@ struct PaperAssetPackStatus:Equatable,Identifiable,Sendable {
     var problem:String?=nil
 }
 struct PaperAssetCatalogSnapshot:Equatable,Sendable {
-    let items:[PaperAssetEntry]
-    let packs:[PaperAssetPackStatus]
+    let items:[PaperAssetEntry], packs:[PaperAssetPackStatus]
+    private let searchIndex:PaperSearchIndex
+    init(items:[PaperAssetEntry],packs:[PaperAssetPackStatus],hints:PaperSearchHints = .empty){
+        self.items=items;self.packs=packs;self.searchIndex=PaperSearchIndex(items,hints)
+    }
+    static func ==(a:Self,b:Self)->Bool{a.items==b.items && a.packs==b.packs}
+    /// A verified descriptor may reappear after explicitly removing a
+    /// conflicting local pack with different manifest bytes. Confirm the
+    /// actual removal and absence of that installed identity, not equality
+    /// with an available-only descriptor. A concurrent reinstall is not absent.
+    func confirmsRemoval(of expected:PaperAssetPackStatus,removed:Bool)->Bool{
+        removed && expected.installed && !expected.bundled &&
+        !packs.contains{$0.id==expected.id && $0.installed}
+    }
     func search(_ query:String="",role:String?=nil,category:String?=nil)->[PaperAssetEntry]{
-        items.filter{item in (role.map{item.roles.contains($0)} ?? true) &&
-            (category.map{item.category==$0} ?? true) && item.matches(query)}
+        if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{return searchIndex.find(query,role:role,category:category)}
+        return items.filter{item in (role.map{item.roles.contains($0)} ?? true) && (category.map{item.category==$0} ?? true)}
+    }
+}
+/// One immutable query belongs to one actual picker read and one search
+/// generation. Even A → B → A is a new query, and raw UTF-16 is exact.
+struct PaperAssetBrowseKey:Hashable,Sendable {
+    let presentation:UUID,read:UUID,generation:UUID
+    let role:String,query:String,category:String?
+    static func ==(a:Self,b:Self)->Bool{
+        a.presentation==b.presentation && a.read==b.read && a.generation==b.generation &&
+        a.role==b.role && a.query.utf16.elementsEqual(b.query.utf16) && a.category==b.category
+    }
+    func hash(into h:inout Hasher){
+        h.combine(presentation);h.combine(read);h.combine(generation);h.combine(role);h.combine(category)
+        h.combine(query.utf16.count);for unit in query.utf16{h.combine(unit)}
+    }
+    func sameRead(as other:Self)->Bool{
+        presentation==other.presentation && read==other.read && role==other.role
+    }
+    func mayPublish(current:Self,owner:UUID,currentOwner:UUID,active:Bool,blocked:Bool,cancelled:Bool)->Bool{
+        self==current && owner==currentOwner && active && !blocked && !cancelled
+    }
+}
+struct PaperAssetBrowseProjection:Sendable {
+    let key:PaperAssetBrowseKey,categories:[String],rows:[PaperAssetEntry],total:Int
+    /// Run only on the detached immutable-snapshot worker. Keep existing
+    /// role/category/search and catalogue order without a MainActor scan.
+    static func make(_ snapshot:PaperAssetCatalogSnapshot,key:PaperAssetBrowseKey)throws->Self{
+        var categories=Set<String>(),rows=[PaperAssetEntry](),total=0
+        for entry in snapshot.items{
+            try Task.checkCancellation()
+            guard entry.roles.contains(key.role) else{continue}
+            total+=1;categories.insert(entry.category)
+
+        }
+        try Task.checkCancellation()
+        rows=snapshot.search(key.query,role:key.role,category:key.category)
+        try Task.checkCancellation()
+        return .init(key:key,categories:categories.sorted(),rows:rows,total:total)
+    }
+}
+/// Both picker types share at most two strict preview/decode workers. A
+/// canceled queued request never runs; an active permit is retained until
+/// its synchronous read/decode actually ends, even if its view disappeared.
+actor PaperAssetPreviewLanes {
+    static let shared=PaperAssetPreviewLanes()
+    private struct Waiter {let id:UUID,continuation:CheckedContinuation<Void,Error>}
+    private var active=0
+    private var waiting=[Waiter]()
+    var queuedCount:Int{waiting.count}
+    func run<T:Sendable>(_ work:@escaping @Sendable ()throws->T)async throws->T{
+        let id=UUID()
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<Void,Error>) in
+                if Task.isCancelled{continuation.resume(throwing:CancellationError());return}
+                if active<2{active+=1;continuation.resume()}
+                else{waiting.append(.init(id:id,continuation:continuation))}
+            }
+        },onCancel:{Task{await self.cancelWaiter(id)}})
+        defer{release()}
+        try Task.checkCancellation()
+        let worker=Task.detached(priority:.utility){()->T in
+            try Task.checkCancellation();let result=try work();try Task.checkCancellation();return result
+        }
+        return try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+    }
+    private func cancelWaiter(_ id:UUID){
+        guard let index=waiting.firstIndex(where:{$0.id==id}) else{return}
+        waiting.remove(at:index).continuation.resume(throwing:CancellationError())
+    }
+    private func release(){
+        active-=1
+        if !waiting.isEmpty{active+=1;waiting.removeFirst().continuation.resume()}
     }
 }
 private struct AssetPackManifest {
@@ -218,20 +303,45 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
     private static let lock=NSRecursiveLock()
     private let root:URL, bundledDirectory:URL
     private let starter:AssetPackManifest
+    private let searchHints:PaperSearchHints
     private let availableManifest:Data?
     private let usableBytes:(URL)throws->Int64
     private var index:Index?
     static let magic=Data("GRAPSEE-PAPER-PACK\n".utf8)
 
-    init(root:URL,bundledDirectory:URL,availableManifest:Data?=nil,usableBytes:@escaping(URL)throws->Int64={url in
+    init(root:URL,bundledDirectory:URL,availableManifest:Data?=nil,searchHints:PaperSearchHints = .empty,usableBytes:@escaping(URL)throws->Int64={url in
         let attrs=try FileManager.default.attributesOfFileSystem(forPath:url.path)
         guard let free=attrs[.systemFreeSize] as? NSNumber else{throw rejectAsset("Could not check local storage.")}
         return free.int64Value
     })throws{
-        self.root=root;self.bundledDirectory=bundledDirectory;self.availableManifest=availableManifest;self.usableBytes=usableBytes
+        self.searchHints=searchHints;self.root=root;self.bundledDirectory=bundledDirectory;self.availableManifest=availableManifest;self.usableBytes=usableBytes
         guard let data=try readPrivateRegularFile(bundledDirectory.appendingPathComponent("manifest.json"),maximumBytes:PaperAssetPackLimits.manifestBytes) else{throw rejectAsset("Bundled asset catalog is missing.")}
         starter=try assetManifest(data)
         guard starter.id=="starter" else{throw rejectAsset("Invalid bundled catalog identity.")}
+    }
+    private static let bundledSearchHints:PaperSearchHints = {
+        guard let base=Bundle.main.resourceURL,let raw=try? readPrivateRegularFile(base.appendingPathComponent("PaperAssets/paper-asset-search-metadata-v1.json"),maximumBytes:8*1024*1024) else{return .empty}
+        return (try? PaperSearchHints.decode(raw)) ?? .empty
+    }()
+    /// Projection for ranking only, not a normalized installable asset entry. Original bytes are loaded solely from the separately pinned HQ store.
+    static func originalCategory(_ r:PaperHQCoverRow,hints:PaperSearchHints?=nil)->String{
+        guard let h=(hints ?? bundledSearchHints).rows[r.id],h.sha==r.sha,h.roles.contains("cover") else{return "covers"}
+        // The 2,000 CV source records carry their real collection as the
+        // penultimate term, followed by the literal product label Covers.
+        // Other original types carry a description at that position, not
+        // a collection; retain their verified role category when available.
+        if r.id.range(of:"^covers:cv-[0-9]{4}$",options:.regularExpression) != nil,
+           h.category=="notebook-covers",h.terms.count>=3,h.terms.last=="Covers",
+           !h.terms[h.terms.count-2].isEmpty{return h.terms[h.terms.count-2]}
+        return h.category
+    }
+    static func coverOriginalSearch(_ rows:[PaperHQCoverRow],hints provided:PaperSearchHints?=nil)->PaperSearchIndex{
+        let hints=provided ?? bundledSearchHints
+        return PaperSearchIndex(rows.map{r in
+            let h=hints.rows[r.id],owned=h?.sha==r.sha && h?.roles.contains("cover")==true
+            return PaperAssetEntry(id:r.id,title:r.title,category:owned ? h!.category:"covers",roles:owned ? h!.roles:["cover"],
+                sourceSHA256:r.sha,sourceName:r.title,sha256:r.sha,width:r.width,height:r.height,byteCount:r.byteCount)
+        },hints)
     }
     static func open()throws->PaperAssetCatalogStore{
         guard let bundle=Bundle.main.resourceURL else{throw rejectAsset("Bundled asset catalog is missing.")}
@@ -239,7 +349,7 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
         let base=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         let available=try readPrivateRegularFile(assets.appendingPathComponent("available-packs.json"),maximumBytes:PaperAssetPackLimits.manifestBytes)
         return try PaperAssetCatalogStore(root:base.appendingPathComponent("paper-asset-packs",isDirectory:true),
-          bundledDirectory:assets.appendingPathComponent("starter",isDirectory:true),availableManifest:available)
+          bundledDirectory:assets.appendingPathComponent("starter",isDirectory:true),availableManifest:available,searchHints:bundledSearchHints)
     }
     private func locked<T>(_ action:()throws->T)rethrows->T{
         Self.lock.lock();defer{Self.lock.unlock()};return try action()
@@ -299,7 +409,7 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
             }
         }
         for known in available where !statuses.contains(where:{$0.id==known.id}){statuses.append(known)}
-        return Index(snapshot:PaperAssetCatalogSnapshot(items:order.compactMap{locations[$0]?.first?.entry},packs:statuses),locations:locations)
+        return Index(snapshot:PaperAssetCatalogSnapshot(items:order.compactMap{locations[$0]?.first?.entry},packs:statuses,hints:searchHints),locations:locations)
     }
     func snapshot()throws->PaperAssetCatalogSnapshot{
         try locked{let latest=try scan();index=latest;return latest.snapshot}
@@ -317,6 +427,14 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
             }
             throw rejectAsset("Selected artwork is unavailable or changed.")
         }
+    }
+    /// Preview is never authorization to Apply. Validate cached exact
+    /// entry identity, role, digest, size and PNG through the existing load.
+    func loadPreview(_ entry:PaperAssetEntry,role:String)throws->Data{
+        guard ["sticker","folder","cover"].contains(role),entry.roles.contains(role) else{
+            throw rejectAsset("Artwork is unavailable for this picker.")
+        }
+        return try load(entry)
     }
     /// Deliberate Apply re-reads the actual current manifests while holding
     /// the same lock as install/remove. Cached preview bytes cannot authorize

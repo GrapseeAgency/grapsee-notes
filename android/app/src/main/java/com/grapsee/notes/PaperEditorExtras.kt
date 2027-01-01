@@ -23,6 +23,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -35,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -177,7 +183,9 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     else if(legacy!=null)NoteCoverImage(legacy,p.dark,clipped,actualTag=tag)
     else Box(actualModifier.background(p.fill),contentAlignment=Alignment.Center){GrapseePaperIcon("FileText","Automatic cover",Modifier.size(40.dp),tint=p.action)}
 }
-@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onBrowseCatalog:()->Unit,ownerCurrent:()->Boolean,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
+@Composable internal fun PaperNoteCoverPage(m:NotesModel,d:Draft,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onCancel:()->Unit,onPick:()->Unit,onBrowseCatalog:()->Unit,ownerCurrent:()->Boolean,onOriginalApplied:(PaperVisualRef)->Boolean,onApply:(Int?,Int?,CustomNoteCover?,Boolean)->Boolean){
+    var browseOriginal by remember(d.draftId){mutableStateOf(false)}
+    if(browseOriginal){PaperOriginalCoverPicker(p,ownerCurrent,{browseOriginal=false},onOriginalApplied);return}
     var paper by rememberSaveable(d.draftId){mutableStateOf(d.paperCoverIndex.takeIf{m.chooserCustomCover==null})}
     var legacy by rememberSaveable(d.draftId){mutableStateOf(d.artIndex.takeIf{m.chooserCustomCover==null})}
     var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(m.chooserCustomCover!=null)2 else if(d.hideCover==true)3 else if(d.customCover!=null)1 else 0)}
@@ -278,50 +286,46 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
             }};repeat(3-row.size){Spacer(Modifier.weight(1f))}}}
             if(ids.isEmpty()&&classics.isEmpty())item("empty"){PaperText("No illustrations in this category yet.",p,13f,color=p.secondary)}
             item("asset-catalog"){
+                PaperTextAction(p,"Search high-resolution originals","editor-original-cover-browse",actionsEnabled){browseOriginal=true}
                 PaperTextAction(p,"Browse more notebook covers","editor-catalog-cover-browse",actionsEnabled,onBrowseCatalog)
             }
             item("tail"){Spacer(Modifier.height(12.dp))}
         }
     }}
 }
-@Composable private fun PaperTemplateMiniature(p:GrapseePaperPalette,t:NoteTemplate,modifier:Modifier=Modifier){
-    val lines=t.body.lineSequence().filter{it.isNotBlank()}.toList()
-    val week=t.id=="paper-weekly-planner";val meeting=t.id=="paper-meeting-notes"
-    Column(modifier.fillMaxSize()){
-        if(week||meeting){
-            val art=if(week)if(p.dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l else if(p.dark)R.drawable.paper_crop1d else R.drawable.paper_crop1l
-            Image(painterResource(art),null,Modifier.fillMaxWidth().height(45.dp),contentScale=ContentScale.Crop)
-        }
-        Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal=12.dp,vertical=if(week||meeting)5.dp else 10.dp)){
-            PaperText(t.noteTitle,p,12.8f,true,color=p.action,maxLines=1)
-            Spacer(Modifier.height(5.dp))
-            val shown=when(t.id){
-                "paper-weekly-planner"->lines.filter{it in listOf("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday")}.take(3).map{it.take(3)}
-                "paper-meeting-notes"->lines.filter{it.startsWith("Date")||it=="Agenda"||it=="Actions"}.take(3)
-                "paper-habit-tracker"->lines.filter{checklistTask(it)!=null}.take(5).map{checklistTask(it)?.text.orEmpty()}
-                "paper-reading-log"->lines.filter{it.startsWith("Book title")||it.startsWith("Author")||it.startsWith("Thoughts")}.take(3)
-                "paper-project-brief"->lines.filter{it=="Goal"||it=="Milestones"||it.startsWith("Due date")}.take(3)
-                else->lines.take(5)
-            }
-            if(t.id=="paper-habit-tracker"){
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){shown.forEach{day->Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){PaperText(day.take(1),p,8.5f,color=p.secondary);repeat(3){Box(Modifier.padding(vertical=2.dp).size(10.dp).border(.7.dp,p.divider,RoundedCornerShape(3.dp)))}}}}
-                Image(painterResource(R.drawable.paper_p3),null,Modifier.align(Alignment.End).size(33.dp,27.dp).clip(RoundedCornerShape(5.dp)),contentScale=ContentScale.Crop)
-            }else shown.forEachIndexed{i,line->
-                Row(Modifier.fillMaxWidth().heightIn(min=19.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                    if(t.id=="paper-reading-log"){val art=when(i){0->if(p.dark)R.drawable.paper_crop0d else R.drawable.paper_crop0l;1->R.drawable.paper_p4_thumb;else->R.drawable.paper_p5_thumb};Image(painterResource(art),null,Modifier.size(21.dp,23.dp).clip(RoundedCornerShape(3.dp)),contentScale=ContentScale.Crop)}
-                    PaperText(line,p,9.3f,color=p.secondary,maxLines=1,modifier=Modifier.weight(1f));if(week)Box(Modifier.width(27.dp).height(.7.dp).background(p.divider))
-                }
-                if(!week&&t.id!="paper-reading-log")PaperRule(p)
-            }
+/** A clipped scale of the same document renderer, not a second design. */
+@Composable private fun PaperTemplateMiniature(content:@Composable ()->Unit){
+    Layout(content=content,modifier=Modifier.fillMaxSize().clipToBounds().clearAndSetSemantics{}){children,c->
+        val logicalWidth=352.dp.roundToPx().coerceAtLeast(1)
+        val child=children.single().measure(Constraints(minWidth=logicalWidth,maxWidth=logicalWidth))
+        val ratio=c.maxWidth.toFloat()/logicalWidth
+        layout(c.maxWidth,c.maxHeight){child.placeWithLayer(0,0){transformOrigin=TransformOrigin(0f,0f);scaleX=ratio;scaleY=ratio}}
+    }
+}
+@Composable private fun PaperTemplatePagePreview(p:GrapseePaperPalette,t:NoteTemplate,instance:PaperPreparedTemplate?,
+    preserve:Draft?,interactiveLinks:Boolean=false){
+    val def=instance?.recipe?.definition
+    val shape=instance?.presentation
+    val cover=preserve?.paperDocumentCoverChoice()?:if(preserve?.hideCover==true||preserve?.original!=null||preserve?.hasWrittenContent==true)null else when(def?.id){
+        "paper-weekly-planner"->PaperDocumentCoverChoice.Paper(5);"paper-meeting-notes"->PaperDocumentCoverChoice.Paper(6);"paper-habit-tracker"->PaperDocumentCoverChoice.Paper(8);else->null
+    }
+    Column(Modifier.fillMaxWidth().background(p.surface)){
+        if(cover!=null)PaperDocumentCoverBanner(cover,p,"paper-template-preview-cover","Selected note cover")
+        Column(Modifier.fillMaxWidth().padding(horizontal=22.dp,vertical=10.dp)){
+            PaperTemplateTitle(def,def?.initialTitle?:t.noteTitle,p,25f)
+            Spacer(Modifier.height(10.dp))
+            if(def!=null&&shape!=null)PaperStructuredBody(p,shape,def.initialBody,def.initialRuns,def,interactiveLinks=interactiveLinks)
+            else Text(styledWriting(t.body,0,t.runs,15.3.sp,linkColor=p.action,paperHeadings=true).value,
+                style=GrapseePaperTypography.style(15.3f),color=p.text)
         }
     }
 }
 /** Opening a template preview freezes the exact current draft. Native
  * IME text completing after this preview must never be silently replaced. */
-internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:Draft?){
+internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:Draft?,val prepared:PaperPreparedTemplate?=null){
     fun matches(currentTemplate:NoteTemplate,currentDraft:Draft?):Boolean=template==currentTemplate&&draft==currentDraft
 }
-@Composable internal fun PaperTemplateLibrary(m:NotesModel,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onClose:()->Unit,draft:Draft?,onUse:(NoteTemplate,Boolean)->Boolean,fullDialog:Boolean=true){
+@Composable internal fun PaperTemplateLibrary(m:NotesModel,catalog:NotePersonalizationCatalog,p:GrapseePaperPalette,onClose:()->Unit,draft:Draft?,onUse:(NoteTemplate,Boolean,PaperPreparedTemplate?)->Boolean,fullDialog:Boolean=true){
     val context=LocalContext.current;val builtins=remember(catalog){catalog.templates+paperAdditionalTemplates}
     val store=remember(builtins){PaperTemplateStore(context.filesDir.toPath().resolve("paper-templates-v1.json"),builtins)}
     var snapshot by remember{mutableStateOf<PaperTemplateSnapshot?>(null)};var error by remember{mutableStateOf<String?>(null)};var busy by remember{mutableStateOf(false)}
@@ -332,8 +336,7 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
     var query by rememberSaveable{mutableStateOf("")};var searchVisible by rememberSaveable{mutableStateOf(false)};var deleteCustom by remember{mutableStateOf<NoteTemplate?>(null)};var tab by rememberSaveable{mutableIntStateOf(0)};var category by rememberSaveable{mutableStateOf("All")};var chosen by rememberSaveable{mutableStateOf<String?>(null)};var useTarget by remember{mutableStateOf<PaperTemplateUseTarget?>(null)};var useError by remember{mutableStateOf<String?>(null)};var custom by rememberSaveable{mutableStateOf(false)}
     val all=snapshot?.templates(builtins).orEmpty()
     val available=when(tab){1->all.filter{it.id in snapshot?.favoriteIds.orEmpty()};2->snapshot?.customTemplates.orEmpty();else->all}
-    val ordered=available.sortedBy{t->val ix=paperAdditionalTemplates.indexOfFirst{it.id==t.id};if(ix<0)100 else ix}
-    val rows=ordered.filter{t->query.isBlank()||(t.title+" "+t.description+" "+t.noteTitle+" "+t.body).contains(query,true)}.filter{t->when(category){"Planning"->listOf("week","planner","project","goal","habit","plan").any{it in (t.title+" "+t.description).lowercase()};"Journal"->listOf("journal","diary","reflection","memory").any{it in (t.title+" "+t.description).lowercase()};"Work"->listOf("meeting","project","work","brief","agenda").any{it in (t.title+" "+t.description).lowercase()};"Personal"->listOf("journal","habit","reading","personal","diary").any{it in (t.title+" "+t.description).lowercase()};"Study"->listOf("reading","study","learn","lecture").any{it in (t.title+" "+t.description).lowercase()};else->true}}
+    val rows=remember(available,tab,category,query){paperDiscoverTemplates(available,category,query,explore=tab==0)}
     val selected=all.firstOrNull{it.id==chosen}
     val screen:@Composable ()->Unit={val measured=paperCMeasuredOptics();PaperPortraitPage(p,"note-template-chooser"){
         PaperPageHeader(p,"Templates",onClose){PaperIconButton("Search","Search templates",p,Modifier.testTag("paper-template-search")){searchVisible=!searchVisible;if(!searchVisible)query=""};PaperIconButton("Plus","New template",p,Modifier.testTag("paper-template-create"),enabled=snapshot!=null&&!busy){custom=true}}
@@ -342,7 +345,7 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
             PaperSegment(p,listOf("Explore","Saved","My templates"),tab,"paper-templates-tab"){tab=it;category="All"}
             if(measured)Spacer(Modifier.height(11.dp))
             if(searchVisible)PaperInputField(p,query,{query=it},"Search templates","paper-template-query","Search")
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("All","Planning","Work","Journal","Study").forEach{label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).clickable{category=label}.testTag("paper-template-category-$label"),contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if(category==label)p.tint else p.fill).padding(horizontal=13.dp,vertical=8.dp)){PaperText(label,p,13f,color=if(category==label)p.action else p.secondary)}}}}
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){paperTemplateCategories.forEach{label->Box(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).clickable{category=label}.testTag("paper-template-category-$label"),contentAlignment=Alignment.Center){Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if(category==label)p.tint else p.fill).padding(horizontal=13.dp,vertical=8.dp)){PaperText(label,p,13f,color=if(category==label)p.action else p.secondary)}}}}
         }
         if(error!=null){PaperText(error!!,p,13f,color=p.destructive,modifier=Modifier.padding(horizontal=22.dp));PaperTextAction(p,"Retry","paper-template-retry"){refresh()}}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=22.dp),contentPadding=PaddingValues(top=if(measured)24.dp else 0.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -350,13 +353,18 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
             else if(rows.isEmpty())item("empty"){PaperText("No templates here. Create or save a template to see it.",p,14f,color=p.secondary)}
             items(rows.chunked(2),key={it.first().id}){row->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(14.dp)){row.forEach{t->
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.Start){
+                    val recipe=m.paperTemplateRecipes[t.id]
+                    val localMonth=java.time.YearMonth.now()
+                    val preview=remember(recipe,localMonth){recipe?.prepare(localMonth)}
+                    val unavailable=t.id in paperPrimaryTemplateCategories&&preview==null
                     Box(Modifier.fillMaxWidth().height(146.dp).clip(RoundedCornerShape(11.dp)).background(p.surface).border(.7.dp,p.divider,RoundedCornerShape(11.dp)).testTag("editor-template-${t.id}").clickable{
                         val live=m.draft
-                        if((draft==null&&live==null)||(draft!=null&&live?.draftId==draft.draftId)){
-                            useTarget=PaperTemplateUseTarget(t,live);useError=null;chosen=t.id
+                        if(unavailable){error="This template design is not available yet. Reopen the library."}
+                        else if((draft==null&&live==null)||(draft!=null&&live?.draftId==draft.draftId)){
+                            useTarget=PaperTemplateUseTarget(t,live,preview);useError=null;chosen=t.id
                         }else{error="The writing changed. Reopen the template library."}
                     }){
-                        PaperTemplateMiniature(p,t)
+                        if(unavailable)PaperText("Opening design…",p,12f) else PaperTemplateMiniature{PaperTemplatePagePreview(p,t,preview,draft)}
                         PaperIconButton("Bookmark",if(t.id in snapshot?.favoriteIds.orEmpty())"Remove saved template"else"Save template",p,Modifier.align(Alignment.TopEnd).testTag("paper-template-favorite-${t.id}").semantics{this.selected=t.id in snapshot?.favoriteIds.orEmpty()},size=18.dp,tint=if(t.id in snapshot?.favoriteIds.orEmpty())p.action else p.secondary,enabled=!busy){persist{store.setFavorite(it,t.id,t.id !in it.favoriteIds)}}
                     }
                     PaperText(t.title,p,14.5f,true,Modifier.padding(top=8.dp),maxLines=2)
@@ -369,14 +377,14 @@ internal data class PaperTemplateUseTarget(val template:NoteTemplate,val draft:D
     if(selected!=null){
         fun dismissTemplate(){chosen=null;useTarget=null;useError=null}
         PaperPopupTheme(p){AlertDialog(onDismissRequest=::dismissTemplate,containerColor=p.surface,title={PaperText(selected.title,p,19f,true)},text={Column(Modifier.verticalScroll(rememberScrollState())){
-            PaperText(selected.description,p,13f,color=p.secondary);Spacer(Modifier.height(12.dp));PaperText(selected.noteTitle,p,16f,true);PaperText(selected.body,p,13f,maxLines=30)
+            PaperText(selected.description,p,13f,color=p.secondary);Spacer(Modifier.height(12.dp));PaperTemplatePagePreview(p,selected,useTarget?.prepared,useTarget?.draft)
             if(useTarget?.draft?.hasWrittenContent==true)PaperText("Using this template replaces the current written title and body. Existing attachments and metadata remain.",p,13f,color=p.destructive)
             if(useTarget==null||useError!=null)PaperText(useError?:"The preview was interrupted. Close and reopen it before using the template.",p,13f,color=p.destructive,maxLines=5)
             if(selected.id.startsWith("paper-custom-"))PaperTextAction(p,"Delete custom template","paper-template-delete",!busy){deleteCustom=selected;dismissTemplate()}
         }},confirmButton={TextButton(enabled=useTarget!=null&&!busy,onClick={
             val exact=useTarget;val live=m.draft
             if(exact==null||!exact.matches(selected,live)){useTarget=null;useError="The template or your writing changed. Close and reopen the preview; your new writing is kept."}
-            else if(onUse(exact.template,exact.draft?.hasWrittenContent==true))dismissTemplate()
+            else if(onUse(exact.template,exact.draft?.hasWrittenContent==true,exact.prepared))dismissTemplate()
         }){Text(if(useTarget?.draft?.hasWrittenContent==true)"Replace writing"else"Use template")}},dismissButton={TextButton(onClick=::dismissTemplate){Text("Cancel")}})}
     }
     deleteCustom?.let{template->PaperPopupTheme(p){AlertDialog(onDismissRequest={deleteCustom=null},title={Text("Delete custom template?")},text={Text(template.title+" will be removed from your template library. Notes previously created from it are kept.")},confirmButton={TextButton(enabled=!busy,onClick={persist{saved->if(saved.customTemplates.none{it==template})throw IllegalStateException("The template changed. Reopen it.");store.deleteCustom(saved,template.id)};deleteCustom=null}){Text("Delete",color=p.destructive)}},dismissButton={TextButton(onClick={deleteCustom=null}){Text("Cancel")}})}}

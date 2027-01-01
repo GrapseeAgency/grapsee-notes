@@ -426,3 +426,193 @@ struct PaperNoteStickerInsertSource:Sendable {
         return .ready(candidate,placed)
     }
 }
+
+// MARK: Original, portable user-owned document visuals.
+// A reference can exist in memory only with both verified byte payloads.
+// The encoding only writes references against a real root table.
+#if canImport(ImageIO)
+import ImageIO
+#endif
+enum PaperVisualKind:String,Codable,Sendable {case png,jpeg,webp,gif,svg}
+private func paperVisualUUID(_ s:String)->Bool {UUID(uuidString:s)?.uuidString.lowercased()==s}
+private func paperVisualLabel(_ s:String,_ maximum:Int)->Bool {
+    s.utf16.count<=maximum && !s.unicodeScalars.contains(where:{CharacterSet.controlCharacters.contains($0)})
+}
+private func paperVisualDigest(_ s:String)->Bool{
+    s.utf8.count==64 && s.utf8.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}
+}
+private func paperVisualKeys(_ d:Decoder,required:Set<String>,optional:Set<String>=[])throws{
+    let keys=Set(try d.container(keyedBy:StickerFieldKey.self).allKeys.map(\.stringValue))
+    guard required.isSubset(of:keys),keys.isSubset(of:required.union(optional)) else{throw NotesError.invalidDocument}
+}
+struct PaperVisualDescriptor:Codable,Equatable,Hashable,Sendable{
+    var sourceSha256,displaySha256:String
+    var sourceType:PaperVisualKind
+    var sourceWidth,sourceHeight,displayWidth,displayHeight,frameCount:Int
+    var sourceAssetId:String?
+    var alt:String
+    var bounded:Bool{
+        guard paperVisualDigest(sourceSha256),paperVisualDigest(displaySha256),(1...8192).contains(sourceWidth),(1...8192).contains(sourceHeight),
+              sourceWidth*sourceHeight<=16_777_216,(1...1600).contains(displayWidth),(1...1600).contains(displayHeight),
+              displayWidth<=sourceWidth,displayHeight<=sourceHeight,(1...120).contains(frameCount),paperVisualLabel(alt,240),
+              sourceAssetId.map({!$0.isEmpty && paperVisualLabel($0,160)}) ?? true else{return false}
+        if sourceType == .gif{return max(sourceWidth,sourceHeight)<=1024 && sourceWidth*sourceHeight*frameCount<=8_388_608}
+        return frameCount==1
+    }
+}
+// All untrusted dimensions and frame count checked before any frame decode.
+// Non-Apple host intentionally accepts only the actually validated static PNG
+// subset, rather than treating prefixes as image/GIF/SVG validity.
+private func paperVisualDecoded(_ bytes:Data,_ kind:PaperVisualKind,_ w:Int,_ h:Int,_ frames:Int)->Bool{
+    if kind == .svg{
+        #if canImport(UIKit) && !SWIFT_PACKAGE
+        return (try? DrawingSVGImport.visualViewport(bytes)).map{$0.0==w && $0.1==h && frames==1} ?? false
+        #else
+        return false
+        #endif
+    }
+    #if canImport(ImageIO)
+    guard let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+          let type=CGImageSourceGetType(source) as String?,CGImageSourceGetStatus(source) == .statusComplete,
+          CGImageSourceGetCount(source)==frames else{return false}
+    let types:[PaperVisualKind:String]=[.png:"public.png",.jpeg:"public.jpeg",.webp:"org.webmproject.webp",.gif:"com.compuserve.gif"]
+    guard types[kind]==type else{return false}
+    for i in 0..<frames{
+        guard CGImageSourceGetStatusAtIndex(source,i) == .statusComplete,
+              let props=CGImageSourceCopyPropertiesAtIndex(source,i,nil) as? [CFString:Any],
+              (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue==w,
+              (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue==h else{return false}
+        if kind == .gif,frames>1{
+            guard let g=props[kCGImagePropertyGIFDictionary] as? [CFString:Any],
+                  let n=(g[kCGImagePropertyGIFUnclampedDelayTime] ?? g[kCGImagePropertyGIFDelayTime]) as? NSNumber,
+                  n.doubleValue.isFinite,(0.02...10.0).contains(n.doubleValue) else{return false}
+        }
+        let good=autoreleasepool{
+            CGImageSourceCreateImageAtIndex(source,i,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) != nil
+        }
+        if !good{return false}
+    }
+    return true
+    #else
+    guard kind == .png,frames==1,w<=768,h<=768 else{return false}
+    return validPaperAlphaPng(bytes,w,h)
+    #endif
+}
+struct PaperVisual:Codable,Equatable,Sendable{
+    let record:PaperVisualDescriptor
+    let source,display:Data
+    private init(preserving other:Self,label:String){var r=other.record;r.alt=label;self.record=r;self.source=other.source;self.display=other.display}
+    func relabel(_ label:String)->Self?{guard paperVisualLabel(label,240) else{return nil};return Self(preserving:self,label:label)}
+    init(_ r:PaperVisualDescriptor,source:Data,display:Data)throws{
+        guard r.bounded,(1...10*1024*1024).contains(source.count),(1...4*1024*1024).contains(display.count),
+              paperAssetSHA256(source)==r.sourceSha256,paperAssetSHA256(display)==r.displaySha256,
+              paperVisualDecoded(display,.png,r.displayWidth,r.displayHeight,1),
+              (r.sourceType == .png && r.sourceSha256==r.displaySha256 && r.sourceWidth==r.displayWidth && r.sourceHeight==r.displayHeight) ||
+                paperVisualDecoded(source,r.sourceType,r.sourceWidth,r.sourceHeight,r.frameCount)
+        else{throw NotesError.invalidMetadata}
+        self.record=r;self.source=source;self.display=display
+    }
+    init(from decoder:Decoder)throws{
+        try paperVisualKeys(decoder,required:["sourceSha256","displaySha256","sourceType","sourceWidth","sourceHeight","displayWidth","displayHeight","frameCount","alt"],optional:["sourceAssetId"])
+        let fields=try decoder.container(keyedBy:StickerFieldKey.self)
+        if let id=StickerFieldKey(stringValue:"sourceAssetId"),fields.contains(id),try fields.decodeNil(forKey:id){throw NotesError.invalidDocument}
+        let r=try PaperVisualDescriptor(from:decoder)
+        guard let table=decoder.userInfo[.paperVisualTable] as? PaperVisualTable else{throw NotesError.invalidDocument}
+        self=try table.resolve(r)
+    }
+    func encode(to encoder:Encoder)throws{
+        guard let table=encoder.userInfo[.paperVisualTable] as? PaperVisualTable else{throw NotesError.invalidDocument}
+        try table.collect(self);try record.encode(to:encoder)
+    }
+}
+struct PaperInlineVisual:Codable,Equatable,Sendable{
+    let id,anchorKind:String
+    let anchorId:String?
+    var visual:PaperVisual
+    var valid:Bool{paperVisualUUID(id) && ((anchorKind=="end" && anchorId==nil) || (["group","field"].contains(anchorKind) && anchorId.map(paperVisualUUID)==true))}
+    init(id:String=UUID().uuidString.lowercased(),anchorKind:String="end",anchorId:String?=nil,visual:PaperVisual){
+        self.id=id;self.anchorKind=anchorKind;self.anchorId=anchorId;self.visual=visual
+    }
+    private enum CodingKeys:String,CodingKey{case id,anchorKind,anchorId,visual}
+    init(from decoder:Decoder)throws{
+        let c=try decoder.container(keyedBy:CodingKeys.self)
+        id=try c.decode(String.self,forKey:.id);anchorKind=try c.decode(String.self,forKey:.anchorKind)
+        anchorId=c.contains(.anchorId) ? try c.decode(String.self,forKey:.anchorId):nil
+        try paperVisualKeys(decoder,required:["id","anchorKind","visual"],optional:anchorKind=="end" ? []:["anchorId"])
+        visual=try c.decode(PaperVisual.self,forKey:.visual);guard valid else{throw NotesError.invalidDocument}
+    }
+}
+extension CodingUserInfoKey{
+    fileprivate static let paperVisualTable=CodingUserInfoKey(rawValue:"grapsee.paper.visual-table")!
+}
+private final class PaperVisualTable{
+    var blobs:[String:Data]=[:],used=Set<String>(),cache:[PaperVisualDescriptor:PaperVisual]=[:]
+    private var byteCount=0
+    func collect(_ v:PaperVisual)throws{
+        for (key,bytes) in [(v.record.sourceSha256,v.source),(v.record.displaySha256,v.display)]{
+            if let old=blobs[key]{guard old==bytes else{throw NotesError.invalidMetadata}}
+            else{byteCount+=bytes.count;guard byteCount<=48*1024*1024 else{throw NotesError.invalidMetadata};blobs[key]=bytes}
+        }
+    }
+    func resolve(_ r:PaperVisualDescriptor)throws->PaperVisual{
+        if let v=cache[r]{return v}
+        guard r.bounded,let s=blobs[r.sourceSha256],let p=blobs[r.displaySha256] else{throw NotesError.invalidDocument}
+        let v=try PaperVisual(r,source:s,display:p)
+        used.formUnion([r.sourceSha256,r.displaySha256]);cache[r]=v;return v
+    }
+}
+enum PaperVisualEnvelope{
+    // Two explicit Codable passes: collect reachable bytes while encoding the
+    // ordinary document; add root table as a sibling without duplicating any
+    // payload in current/baseline/deleted/history records. Decode mirrors it.
+    static func encode<T:Encodable>(_ value:T,encoder:JSONEncoder=JSONEncoder())throws->Data{
+        let table=PaperVisualTable();encoder.userInfo[.paperVisualTable]=table
+        let ordinary=try encoder.encode(value);guard !table.blobs.isEmpty else{return ordinary}
+        let encoded=try JSONEncoder().encode(table.blobs)
+        guard ordinary.count+encoded.count+20<=64*1024*1024,ordinary.first==123,ordinary.last==125 else{throw NotesError.invalidMetadata}
+        var out=Data(ordinary.dropLast());out.append(contentsOf:",\"visualAssets\":".utf8);out.append(encoded);out.append(125);return out
+    }
+    static func decode<T:Decodable>(_ type:T.Type,from data:Data,decoder:JSONDecoder=JSONDecoder(),minimumVersion:Int)throws->T{
+        // Callers validateStrictPrivateJSON first (including duplicate raw keys).
+        let table=PaperVisualTable()
+        structHeader: do{
+            let h=try JSONDecoder().decode(PaperVisualHeader.self,from:data)
+            guard let entries=h.visualAssets else{break structHeader}
+            guard data.count<=64*1024*1024,h.version>=minimumVersion,!entries.isEmpty else{throw NotesError.invalidDocument}
+            for (key,s) in entries{
+                guard paperVisualDigest(key),!s.isEmpty,s.utf8.count<=((10*1024*1024+2)/3*4),
+                      let bytes=Data(base64Encoded:s),!bytes.isEmpty,bytes.count<=10*1024*1024,bytes.base64EncodedString()==s
+                else{throw NotesError.invalidDocument}
+                table.blobs[key]=bytes
+            }
+        }
+        decoder.userInfo[.paperVisualTable]=table
+        let result=try decoder.decode(type,from:data)
+        guard table.used==Set(table.blobs.keys) else{throw NotesError.invalidDocument}
+        return result
+    }
+    private struct PaperVisualHeader:Decodable{
+        let version:Int,visualAssets:[String:String]?
+        enum CodingKeys:String,CodingKey{case version,visualAssets}
+        init(from decoder:Decoder)throws{
+            let c=try decoder.container(keyedBy:CodingKeys.self);version=try c.decode(Int.self,forKey:.version)
+            visualAssets=c.contains(.visualAssets) ? try c.decode([String:String].self,forKey:.visualAssets):nil
+        }
+    }
+}
+@propertyWrapper struct SparseVisual<Value:Codable & Equatable & Sendable>:Codable,Equatable,Sendable{
+    var wrappedValue:Value?
+    init(wrappedValue:Value?){self.wrappedValue=wrappedValue}
+    init(from decoder:Decoder)throws{wrappedValue=try Value(from:decoder)}
+    func encode(to encoder:Encoder)throws{guard let v=wrappedValue else{throw NotesError.invalidDocument};try v.encode(to:encoder)}
+}
+extension KeyedDecodingContainer{
+    func decode<V>(_ type:SparseVisual<V>.Type,forKey key:Key)throws->SparseVisual<V>{contains(key) ? try SparseVisual(from:superDecoder(forKey:key)):.init(wrappedValue:nil)}
+}
+extension KeyedEncodingContainer{
+    mutating func encode<V>(_ value:SparseVisual<V>,forKey key:Key)throws{if let v=value.wrappedValue{try encode(v,forKey:key)}}
+}
+func paperValidPlacements(_ items:[PaperInlineVisual]?)->Bool{
+    guard let items else{return true}
+    return !items.isEmpty && items.count<=64 && Set(items.map(\.id)).count==items.count && items.allSatisfy(\.valid)
+}

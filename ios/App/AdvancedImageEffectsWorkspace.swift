@@ -8,6 +8,36 @@ private enum ImageStudioTab:String,CaseIterable,Identifiable{
     var title:String{self == .ai ? "AI Tools":rawValue.capitalized}
 }
 
+// Shared exact existing visible and accessibility signed reading for
+// the four genuine pending layer-effect fields.
+private func paperEffectAdjustmentReading(_ value:Double,scale:Double)->String{
+    scale==10 ? String(format:"%+.1f",value):String(format:"%+.0f",value*scale)
+}
+
+// The four genuinely native sliders retain an exact rendered owner throughout
+// a drag. A same-ID return, committed stack change or route/tab reset is a
+// new incarnation, not authority for an older retained native callback.
+private struct PaperEffectAdjustmentSource:Equatable{
+    let documentID:String
+    let frameID:String
+    let layerID:String
+    let committed:AdvancedEffectStack?
+    init(document:DrawingDocument){
+        documentID=document.id;frameID=document.activeFrameId;layerID=document.activeLayerId
+        committed=document.activeLayer.advancedImageEffects
+    }
+}
+private struct PaperEffectAdjustmentOwner:Equatable{
+    let source:PaperEffectAdjustmentSource
+    let incarnation:UUID
+    init(source:PaperEffectAdjustmentSource,incarnation:UUID=UUID()){
+        self.source=source;self.incarnation=incarnation
+    }
+    func allows(current:Self?,actual:PaperEffectAdjustmentSource,active:Bool,adjusting:Bool,blocked:Bool)->Bool{
+        active && adjusting && !blocked && current==self && actual==source
+    }
+}
+
 /// Reference 13. Adjustments and filters are actual ordered, editable layer
 /// effects. Preview tiles render real current artwork, not stock images.
 @MainActor
@@ -16,6 +46,7 @@ struct AdvancedImageEffectsWorkspace:View{
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.paperPreviewExitGate) private var previewExitGate
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var paperMore=false
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @Environment(\.advancedLayoutVisibility) private var layout
@@ -30,6 +61,8 @@ struct AdvancedImageEffectsWorkspace:View{
     @State private var footerCategory="all"
     @State private var search=""
     @State private var draft=AdvancedEffectStack()
+    @State private var paperAdjustmentOwner:PaperEffectAdjustmentOwner?
+    @State private var paperAdjustmentRouteActive=false
     @State private var previewExitOwner=UUID()
     @State private var message=""
     @State private var selectedEffectIndex:Int?
@@ -86,10 +119,17 @@ struct AdvancedImageEffectsWorkspace:View{
             if busy{Color.black.opacity(0.28).ignoresSafeArea();ProgressView("Processing actual pixels…").padding(14).modifier(AdvancedPlate(radius:15))}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-effects-feedback")}.allowsHitTesting(false)}
         }.onAppear{
+            paperAdjustmentRouteActive=paper
             sync();cropW=Double(document.width);cropH=Double(document.height)
             if paper{previewExitGate?.register(owner:previewExitOwner,proposal:paperExitDecision)}
-        }.onDisappear{previewExitGate?.unregister(owner:previewExitOwner);invalidateOperationPreview()}
-         .onChange(of:layer.id){_ in sync()}.onChange(of:layer.advancedImageEffects){_ in sync()}
+        }.onDisappear{
+            paperAdjustmentRouteActive=false;paperAdjustmentOwner=nil
+            previewExitGate?.unregister(owner:previewExitOwner);invalidateOperationPreview()
+        }
+         .onChange(of:layer.id){_ in observedEffectSourceChanged()}
+         .onChange(of:layer.advancedImageEffects){_ in observedEffectSourceChanged()}
+         .onChange(of:document.id){_ in if paper{observedEffectSourceChanged()}}
+         .onChange(of:document.activeFrameId){_ in if paper{observedEffectSourceChanged()}}
          .onChange(of:busy){_ in previewExitGate?.refresh(owner:previewExitOwner)}
     }
     private var paperEffectsPage:some View{
@@ -99,7 +139,7 @@ struct AdvancedImageEffectsWorkspace:View{
             ScrollView(.vertical,showsIndicators:false){
                 VStack(alignment:.leading,spacing:0){
                     PaperAdvancedSegments(items:[ImageStudioTab.adjust,.effects],selection:tab == .adjust ? .adjust:.effects,
-                        title:{$0.title},id:{"advanced-effects-tab-"+$0.rawValue},choose:{tab=$0})
+                        title:{$0.title},id:{"advanced-effects-tab-"+$0.rawValue},choose:chooseStudioTab)
                     if tab == .adjust{
                         paperAdjustment("Exposure",\.exposure,range:-3...3,step:0.05,scale:10,id:"exposure")
                         paperAdjustment("Contrast",\.contrast,id:"contrast")
@@ -152,16 +192,29 @@ struct AdvancedImageEffectsWorkspace:View{
     }
     private func paperAdjustment(_ title:String,_ path:WritableKeyPath<AdvancedImageAdjustments,Double>,range:ClosedRange<Double> = -1...1,step:Double=0.01,scale:Double=100,id:String)->some View{
         let number=draft.adjustments[keyPath:path]
-        let value=scale==10 ? String(format:"%+.1f",number):String(format:"%+.0f",number*scale)
-        return VStack(alignment:.leading,spacing:0){
+        let value=paperEffectAdjustmentReading(number,scale:scale)
+        let renderedOwner=paperAdjustmentOwner
+        // Four 17pt labels plus the original reserved 44pt native rows
+        // leave Apply 14.7pt past the actual ordinary short inspector.
+        // Extend only each slider's OWN hit area behind its noninteractive
+        // label by five points. Tracks and other controls cannot overlap;
+        // preserve full readable labels, roomy/large-type layout and scroll.
+        let spacing:CGFloat=metrics.height<410 && dynamicTypeSize <= .large ? -5:0
+        return VStack(alignment:.leading,spacing:spacing){
             HStack{PaperCopy(value:title,size:13,color:p.text);Spacer();PaperCopy(value:value,size:12.2,bold:true,color:p.action)}
-            Slider(value:Binding(get:{draft.adjustments[keyPath:path]},set:{draft.adjustments[keyPath:path]=$0}),in:range,step:step)
-                .tint(p.primaryFill).frame(minHeight:44).accessibilityLabel(title).accessibilityValue(value)
-                .accessibilityIdentifier("advanced-effects-adjust-"+id)
+                .allowsHitTesting(false).zIndex(1)
+            paperNativeEffectAdjustmentSlider(value:Binding(get:{
+                allowsPaperAdjustment(renderedOwner) ? draft.adjustments[keyPath:path]:number
+            },set:{next in
+                guard allowsPaperAdjustment(renderedOwner) else{return}
+                draft.adjustments[keyPath:path]=next
+            }),range:range,step:step,title:title,id:"advanced-effects-adjust-"+id,tint:UIColor(p.primaryFill),
+                reading:{paperEffectAdjustmentReading($0,scale:scale)})
+                .disabled(!allowsPaperAdjustment(renderedOwner))
         }
     }
     private var rail:[CanvasRailAction]{[
-        .init(id:"select",title:"Select",icon:"square.dashed",action:{onPageChange(.selection)}),.init(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),.init(id:"eraser",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),.init(id:"smudge",title:"Smudge",icon:"scribble.variable",action:{useTool("blend.smudge")}),.init(id:"blur",title:"Blur",icon:"drop",action:{useTool("blend.blur")}),.init(id:"dodge",title:"Dodge",icon:"sun.max",action:{beginOperation("dodge")}),.init(id:"burn",title:"Burn",icon:"flame",action:{beginOperation("burn")}),.init(id:"effects",title:"Effects",icon:"sparkles",selected:tab == .effects,action:{tab = .effects}),.init(id:"tune",title:"Tune",icon:"slider.horizontal.3",selected:tab == .adjust,action:{tab = .adjust}),.init(id:"crop",title:"Crop",icon:"crop",action:{beginOperation("crop")}),.init(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)})
+        .init(id:"select",title:"Select",icon:"square.dashed",action:{onPageChange(.selection)}),.init(id:"brush",title:"Brush",icon:"paintbrush",action:{onPageChange(.brushLibrary)}),.init(id:"eraser",title:"Eraser",icon:"eraser",action:{_ = engine.selectTool("erase.hard")}),.init(id:"smudge",title:"Smudge",icon:"scribble.variable",action:{useTool("blend.smudge")}),.init(id:"blur",title:"Blur",icon:"drop",action:{useTool("blend.blur")}),.init(id:"dodge",title:"Dodge",icon:"sun.max",action:{beginOperation("dodge")}),.init(id:"burn",title:"Burn",icon:"flame",action:{beginOperation("burn")}),.init(id:"effects",title:"Effects",icon:"sparkles",selected:tab == .effects,action:{chooseStudioTab(.effects)}),.init(id:"tune",title:"Tune",icon:"slider.horizontal.3",selected:tab == .adjust,action:{chooseStudioTab(.adjust)}),.init(id:"crop",title:"Crop",icon:"crop",action:{beginOperation("crop")}),.init(id:"text",title:"Text",icon:"textformat",action:{onPageChange(.typography)})
     ]}
     private var libraryPanel:some View{
         AdvancedPanel(metrics:metrics,id:"advanced-effects-library",padding:10){
@@ -174,16 +227,16 @@ struct AdvancedImageEffectsWorkspace:View{
     }
     private func categoryRow(_ id:String)->some View{
         let names=profiles.filter{$0.category==id}.prefix(3).map(\.name).joined(separator:" · ")
-        return Button{category=id;tab=id=="ai-assist" ? .ai:id=="enhance" ? .adjust:.effects}label:{HStack(spacing:7){Image(systemName:categoryIcon(id)).font(.system(size:metrics.font(31,floor:19))).foregroundStyle(AdvancedTheme.glyph).frame(width:max(30,metrics.x(54)));VStack(alignment:.leading,spacing:3){Text(pretty(id)).font(.system(size:metrics.font(20,floor:13),weight:.semibold,design:.serif));Text(names).font(.system(size:metrics.font(14,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.6)};Spacer(minLength:1);Image(systemName:"chevron.right").font(.caption)}.padding(7).frame(minHeight:metrics.hit(63)).modifier(AdvancedPlate(selected:category==id,radius:9,subtle:true)).contentShape(Rectangle())}.accessibilityIdentifier("advanced-effects-category-"+id)
+        return Button{category=id;chooseStudioTab(id=="ai-assist" ? .ai:id=="enhance" ? .adjust:.effects)}label:{HStack(spacing:7){Image(systemName:categoryIcon(id)).font(.system(size:metrics.font(31,floor:19))).foregroundStyle(AdvancedTheme.glyph).frame(width:max(30,metrics.x(54)));VStack(alignment:.leading,spacing:3){Text(pretty(id)).font(.system(size:metrics.font(20,floor:13),weight:.semibold,design:.serif));Text(names).font(.system(size:metrics.font(14,floor:10),design:.serif)).lineLimit(1).minimumScaleFactor(0.6)};Spacer(minLength:1);Image(systemName:"chevron.right").font(.caption)}.padding(7).frame(minHeight:metrics.hit(63)).modifier(AdvancedPlate(selected:category==id,radius:9,subtle:true)).contentShape(Rectangle())}.accessibilityIdentifier("advanced-effects-category-"+id)
     }
     private var inspector:some View{
-        AdvancedPanel(metrics:metrics,id:"advanced-effects-inspector",padding:10){VStack(spacing:4){HStack(spacing:2){ForEach(ImageStudioTab.allCases){item in AdvancedChip(title:item.title,metrics:metrics,selected:tab==item,id:"advanced-effects-tab-"+item.rawValue){tab=item}}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:6){switch tab{case .adjust:adjustControls;case .effects:effectControls;case .filters:filterControls;case .ai:aiControls}}}}}
+        AdvancedPanel(metrics:metrics,id:"advanced-effects-inspector",padding:10){VStack(spacing:4){HStack(spacing:2){ForEach(ImageStudioTab.allCases){item in AdvancedChip(title:item.title,metrics:metrics,selected:tab==item,id:"advanced-effects-tab-"+item.rawValue){chooseStudioTab(item)}}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:6){switch tab{case .adjust:adjustControls;case .effects:effectControls;case .filters:filterControls;case .ai:aiControls}}}}}
     }
     private var adjustControls:some View{
         VStack(alignment:.leading,spacing:5){AdvancedTitle(title:"Image Adjustments",metrics:metrics){EmptyView()}
             adjust("Exposure",\.exposure,bounds:-3...3,step:0.05,scale:1,suffix:" EV",id:"exposure")
             adjust("Contrast",\.contrast,id:"contrast");adjust("Highlights",\.highlights,id:"highlights");adjust("Shadows",\.shadows,id:"shadows");adjust("Saturation",\.saturation,id:"saturation");adjust("Temperature",\.temperature,id:"temperature");adjust("Tint",\.tint,id:"tint");adjust("Clarity",\.clarity,id:"clarity");adjust("Detail",\.detail,id:"detail")
-            HStack(spacing:4){AdvancedChip(title:"Apply",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-effects-adjust-apply"){commitDraft()};AdvancedChip(title:"Reset Adjustments",symbol:"arrow.counterclockwise",metrics:metrics,id:"advanced-effects-adjust-reset"){draft.adjustments=AdvancedImageAdjustments();commitDraft()}}
+            HStack(spacing:4){AdvancedChip(title:"Apply",symbol:"checkmark",metrics:metrics,selected:true,id:"advanced-effects-adjust-apply"){commitDraft()};AdvancedChip(title:"Reset Adjustments",symbol:"arrow.counterclockwise",metrics:metrics,id:"advanced-effects-adjust-reset"){invalidatePaperAdjustmentIncarnation();draft.adjustments=AdvancedImageAdjustments();commitDraft()}}
             Text(layer.advancedImageEffects==draft ? "Applied on current layer":"Adjustments are a preview draft. Apply to keep them.").font(.caption2).foregroundStyle(AdvancedTheme.secondary)
         }
     }
@@ -243,21 +296,21 @@ struct AdvancedImageEffectsWorkspace:View{
         VStack(alignment:.leading,spacing:6){AdvancedTitle(title:"Filters",metrics:metrics){EmptyView()};LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:4){ForEach(["original","vivid","cinematic","warm","moody","pastel"],id:\.self){id in filterTile(id)}};Text("Each preview renders the current drawing. Filters remain reversible layer settings.").font(.caption).foregroundStyle(AdvancedTheme.secondary)}
     }
     private var aiControls:some View{
-        VStack(alignment:.leading,spacing:6){AdvancedTitle(title:"Offline Tools",metrics:metrics){EmptyView()};Text("Learned Restore uses the existing on-device denoise model trained on synthetic illustrations. Upscale and Remove are deterministic pixel algorithms, not generative AI.").font(.caption).foregroundStyle(AdvancedTheme.secondary);AdvancedChip(title:"Learned Denoise Restore",symbol:"sparkles",metrics:metrics,id:"advanced-effects-learned-restore"){addEffect("restore-learned");tab = .effects;category="ai-assist"};AdvancedChip(title:"Upscale 2×",symbol:"arrow.up.left.and.arrow.down.right",metrics:metrics,id:"advanced-effects-upscale"){beginOperation("upscale")};AdvancedChip(title:"Remove Selected Region",symbol:"eraser",metrics:metrics,id:"advanced-effects-remove-selected"){beginOperation("remove")};AdvancedChip(title:"Select area",symbol:"square.dashed",metrics:metrics,id:"advanced-effects-select-area"){onPageChange(.selection)}}
+        VStack(alignment:.leading,spacing:6){AdvancedTitle(title:"Offline Tools",metrics:metrics){EmptyView()};Text("Learned Restore uses the existing on-device denoise model trained on synthetic illustrations. Upscale and Remove are deterministic pixel algorithms, not generative AI.").font(.caption).foregroundStyle(AdvancedTheme.secondary);AdvancedChip(title:"Learned Denoise Restore",symbol:"sparkles",metrics:metrics,id:"advanced-effects-learned-restore"){addEffect("restore-learned");chooseStudioTab(.effects);category="ai-assist"};AdvancedChip(title:"Upscale 2×",symbol:"arrow.up.left.and.arrow.down.right",metrics:metrics,id:"advanced-effects-upscale"){beginOperation("upscale")};AdvancedChip(title:"Remove Selected Region",symbol:"eraser",metrics:metrics,id:"advanced-effects-remove-selected"){beginOperation("remove")};AdvancedChip(title:"Select area",symbol:"square.dashed",metrics:metrics,id:"advanced-effects-select-area"){onPageChange(.selection)}}
     }
     private var layerPanel:some View{
-        AdvancedPanel(metrics:metrics,id:"advanced-effects-layer-panel",padding:10){VStack(spacing:5){HStack{Text("Layers").font(.headline);Spacer();AdvancedIconButton(symbol:"plus",label:"Add layer",id:"advanced-effects-layer-add",metrics:metrics){protectingEffectDraft{if !engine.addLayer(){toast(engine.lastError ?? "Layer limit reached")}}};AdvancedIconButton(symbol:"doc.on.doc",label:"Duplicate layer",id:"advanced-effects-layer-duplicate",metrics:metrics){protectingEffectDraft{if !engine.duplicateLayer(){toast(engine.lastError ?? "Layer could not be duplicated")}}};AdvancedIconButton(symbol:"trash",label:"Delete layer",id:"advanced-effects-layer-delete",metrics:metrics,disabled:document.activeFrame.layers.count<=1 || layer.locked){protectingEffectDraft{confirmRemoveLayer=true}};AdvancedIconButton(symbol:"ellipsis",label:"More layer controls",id:"advanced-effects-layer-more",metrics:metrics){onPageChange(.layers)}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(Array(document.activeFrame.layers.reversed())){item in layerRow(item)}}}}}
+        AdvancedPanel(metrics:metrics,id:"advanced-effects-layer-panel",padding:10){VStack(spacing:5){HStack{Text("Layers").font(.headline);Spacer();AdvancedIconButton(symbol:"plus",label:"Add layer",id:"advanced-effects-layer-add",metrics:metrics){protectingEffectDraft{if engine.addLayer(){if paper{observedEffectSourceChanged()}}else{toast(engine.lastError ?? "Layer limit reached")}}};AdvancedIconButton(symbol:"doc.on.doc",label:"Duplicate layer",id:"advanced-effects-layer-duplicate",metrics:metrics){protectingEffectDraft{if engine.duplicateLayer(){if paper{observedEffectSourceChanged()}}else{toast(engine.lastError ?? "Layer could not be duplicated")}}};AdvancedIconButton(symbol:"trash",label:"Delete layer",id:"advanced-effects-layer-delete",metrics:metrics,disabled:document.activeFrame.layers.count<=1 || layer.locked){protectingEffectDraft{invalidatePaperAdjustmentIncarnation();confirmRemoveLayer=true}};AdvancedIconButton(symbol:"ellipsis",label:"More layer controls",id:"advanced-effects-layer-more",metrics:metrics){onPageChange(.layers)}};AdvancedRule();ScrollView(.vertical,showsIndicators:true){VStack(spacing:4){ForEach(Array(document.activeFrame.layers.reversed())){item in layerRow(item)}}}}}
     }
     private func layerRow(_ item:DrawingLayer)->some View{
-        HStack(spacing:4){Button{if !engine.setLayer(item.id,visible:!item.visible){toast("Visibility unavailable")}}label:{Image(systemName:item.visible ? "eye":"eye.slash").foregroundStyle(AdvancedTheme.glyph).frame(width:24,height:32)}.accessibilityIdentifier("advanced-effects-layer-visible-"+item.id);Button{if !paper || item.id != layer.id{protectingEffectDraft{if !engine.selectLayer(item.id){toast("Layer unavailable")}}}}label:{HStack{AdvancedLayerThumbnail(document:document,layer:item).frame(width:max(32,metrics.x(61)),height:35);Text(item.name).font(.caption).lineLimit(1);Spacer(minLength:2);if item.locked{Image(systemName:"lock.fill")}}}.accessibilityIdentifier("advanced-effects-layer-"+item.id);AdvancedMenu(title:"",values:["normal","multiply","screen","overlay","darken","lighten"],selected:item.blendMode,label:{$0.capitalized},onPick:{mode in if !engine.setLayer(item.id,blendMode:mode){toast("Blend unavailable")}},metrics:metrics,id:"advanced-effects-layer-blend-"+item.id).frame(width:max(60,metrics.x(117)));Text("\(Int((item.opacity*100).rounded()))%").font(.caption2)}.padding(4).modifier(AdvancedPlate(selected:layer.id==item.id,radius:8,subtle:true))
+        HStack(spacing:4){Button{if !engine.setLayer(item.id,visible:!item.visible){toast("Visibility unavailable")}}label:{Image(systemName:item.visible ? "eye":"eye.slash").foregroundStyle(AdvancedTheme.glyph).frame(width:24,height:32)}.accessibilityIdentifier("advanced-effects-layer-visible-"+item.id);Button{if !paper || item.id != layer.id{protectingEffectDraft{if engine.selectLayer(item.id){if paper{observedEffectSourceChanged()}}else{toast("Layer unavailable")}}}}label:{HStack{AdvancedLayerThumbnail(document:document,layer:item).frame(width:max(32,metrics.x(61)),height:35);Text(item.name).font(.caption).lineLimit(1);Spacer(minLength:2);if item.locked{Image(systemName:"lock.fill")}}}.accessibilityIdentifier("advanced-effects-layer-"+item.id);AdvancedMenu(title:"",values:["normal","multiply","screen","overlay","darken","lighten"],selected:item.blendMode,label:{$0.capitalized},onPick:{mode in if !engine.setLayer(item.id,blendMode:mode){toast("Blend unavailable")}},metrics:metrics,id:"advanced-effects-layer-blend-"+item.id).frame(width:max(60,metrics.x(117)));Text("\(Int((item.opacity*100).rounded()))%").font(.caption2)}.padding(4).modifier(AdvancedPlate(selected:layer.id==item.id,radius:8,subtle:true))
     }
     private var footer:some View{
-        CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange){HStack(spacing:3){ForEach(["all","light","colour","film","texture","artistic","nature","frame"],id:\.self){item in CanvasFooterAction(title:pretty(item),icon:categoryIcon(item),id:"advanced-effects-footer-"+item,metrics:metrics,selected:footerCategory==item){footerCategory=item;category=footerMapping(item);tab=item=="all" || item=="colour" ? .filters:.effects}};Rectangle().fill(AdvancedTheme.border).frame(width:0.6,height:metrics.x(49));ForEach(["original","vivid","cinematic","warm","moody","pastel"],id:\.self){id in filterTile(id).frame(width:max(54,metrics.x(92)))}}}
+        CanvasFooterStrip(engine:$engine,metrics:metrics,onPageChange:onPageChange){HStack(spacing:3){ForEach(["all","light","colour","film","texture","artistic","nature","frame"],id:\.self){item in CanvasFooterAction(title:pretty(item),icon:categoryIcon(item),id:"advanced-effects-footer-"+item,metrics:metrics,selected:footerCategory==item){footerCategory=item;category=footerMapping(item);chooseStudioTab(item=="all" || item=="colour" ? .filters:.effects)}};Rectangle().fill(AdvancedTheme.border).frame(width:0.6,height:metrics.x(49));ForEach(["original","vivid","cinematic","warm","moody","pastel"],id:\.self){id in filterTile(id).frame(width:max(54,metrics.x(92)))}}}
     }
     private func filterTile(_ id:String)->some View{
-        Button{protectingEffectDraft{draft=AdvancedEffectStack();if id != "original"{draft.effects=[AdvancedImageEffect(effectId:id)]};commitDraft()}}label:{VStack(spacing:2){FilterPreview(document:document,effectId:id).frame(height:max(36,metrics.x(57))).modifier(AdvancedPlate(selected:id=="original" ? layer.advancedImageEffects==nil:layer.advancedImageEffects?.effects.contains{$0.effectId==id}==true,radius:7));Text(pretty(id)).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1)}.padding(3)}.accessibilityIdentifier("advanced-effects-filter-"+id)
+        Button{protectingEffectDraft{invalidatePaperAdjustmentIncarnation();draft=AdvancedEffectStack();if id != "original"{draft.effects=[AdvancedImageEffect(effectId:id)]};commitDraft()}}label:{VStack(spacing:2){FilterPreview(document:document,effectId:id).frame(height:max(36,metrics.x(57))).modifier(AdvancedPlate(selected:id=="original" ? layer.advancedImageEffects==nil:layer.advancedImageEffects?.effects.contains{$0.effectId==id}==true,radius:7));Text(pretty(id)).font(.system(size:metrics.font(15,floor:10),design:.serif)).lineLimit(1)}.padding(3)}.accessibilityIdentifier("advanced-effects-filter-"+id)
     }
-    private var deleteLayerOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{confirmRemoveLayer=false};VStack(spacing:8){Text("Delete active layer?").font(.headline);Text("Its artwork and effects will be removed. Undo is available.").font(.caption);AdvancedChip(title:"Delete Layer",symbol:"trash",metrics:metrics,selected:true,id:"advanced-effects-layer-delete-confirm"){confirmRemoveLayer=false;if !engine.removeLayer(layer.id){toast(engine.lastError ?? "Layer could not be deleted")}};AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-effects-layer-delete-cancel"){confirmRemoveLayer=false}}.padding(16).frame(width:min(390,metrics.width*0.58)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
+    private var deleteLayerOverlay:some View{ZStack{Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{confirmRemoveLayer=false};VStack(spacing:8){Text("Delete active layer?").font(.headline);Text("Its artwork and effects will be removed. Undo is available.").font(.caption);AdvancedChip(title:"Delete Layer",symbol:"trash",metrics:metrics,selected:true,id:"advanced-effects-layer-delete-confirm"){confirmRemoveLayer=false;if engine.removeLayer(layer.id){if paper{observedEffectSourceChanged()}}else{toast(engine.lastError ?? "Layer could not be deleted")}};AdvancedChip(title:"Cancel",metrics:metrics,id:"advanced-effects-layer-delete-cancel"){confirmRemoveLayer=false}}.padding(16).frame(width:min(390,metrics.width*0.58)).modifier(AdvancedPlate(radius:18)).accessibilityAddTraits(.isModal)}}
     private func operationOverlay(_ value:String)->some View{
         ZStack{
             Color.black.opacity(0.48).ignoresSafeArea().onTapGesture{requestCloseOperation()}
@@ -344,6 +397,7 @@ struct AdvancedImageEffectsWorkspace:View{
     }
     private func beginOperation(_ value:String){
         guard !busy else{return}
+        invalidatePaperAdjustmentIncarnation()
         operation=value;operationImageId=editableImages.first(where:{engine.selection.contains($0.id)})?.id ?? editableImages.last?.id
         loadOperationImage()
     }
@@ -470,7 +524,32 @@ struct AdvancedImageEffectsWorkspace:View{
             sync()
         })
     }
-    private func sync(){draft=layer.advancedImageEffects ?? AdvancedEffectStack()}
+    private var paperEffectAdjustmentSource:PaperEffectAdjustmentSource{.init(document:document)}
+    private func allowsPaperAdjustment(_ rendered:PaperEffectAdjustmentOwner?)->Bool{
+        guard let rendered else{return false}
+        return rendered.allows(current:paperAdjustmentOwner,actual:paperEffectAdjustmentSource,
+            active:paper && paperAdjustmentRouteActive,adjusting:tab == .adjust,
+            blocked:busy || operation != nil || confirmRemoveLayer || previewExitGate?.hasPending == true)
+    }
+    private func invalidatePaperAdjustmentIncarnation(){
+        guard paper,let owner=paperAdjustmentOwner else{return}
+        // Tab, modal and pending reset transitions invalidate the rendered
+        // native owner synchronously without discarding any existing draft.
+        paperAdjustmentOwner = .init(source:owner.source)
+    }
+    private func chooseStudioTab(_ next:ImageStudioTab){
+        if tab != next{invalidatePaperAdjustmentIncarnation()}
+        tab=next
+    }
+    private func observedEffectSourceChanged(){
+        // A successful real layer selection already synchronizes immediately.
+        // Avoid a second reset once SwiftUI observes that same source.
+        if !paper || paperAdjustmentOwner?.source != paperEffectAdjustmentSource{sync()}
+    }
+    private func sync(){
+        if paper{paperAdjustmentOwner = .init(source:paperEffectAdjustmentSource)}
+        draft=layer.advancedImageEffects ?? AdvancedEffectStack()
+    }
     private func addEffect(_ id:String){guard draft.effects.count<12,AdvancedImageCatalog.effect(id) != nil else{toast("Stack limit reached or effect unavailable");return};draft.effects.append(AdvancedImageEffect(effectId:id));toast("Effect added to draft; Apply to keep it")}
     @discardableResult private func commitDraft()->Bool{
         if paper && !paperEffectCanApply{toast("Show and unlock the active layer, and use effects supported by the canvas size.");return false}

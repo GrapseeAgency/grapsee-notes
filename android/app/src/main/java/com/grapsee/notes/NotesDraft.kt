@@ -14,7 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Highest checkpoint schema understood by this reader; no new fields are forced. */
-internal const val draftReadSchemaVersion=9
+internal const val draftReadSchemaVersion=11
 
 data class Draft(val original:Note?, val title:String, val body:String, val folderId:String?=original?.folderId,
     val newTags:List<String> = emptyList(), val newFavorite:Boolean=false, val newArchived:Boolean=false,
@@ -29,17 +29,19 @@ data class Draft(val original:Note?, val title:String, val body:String, val fold
     val themeIndex:Int?=original?.themeIndex,val paperColor:String?=original?.paperColor,val penColor:String?=original?.penColor,
     val customCover:CustomNoteCover?=original?.customCover,val paperCoverIndex:Int?=original?.paperCoverIndex,
     val checklistDueAt:Long?=original?.checklistDueAt,val hideCover:Boolean?=original?.hideCover,
-    val stickers:List<NoteStickerPlacement> = original?.stickers.orEmpty()) {
+    val stickers:List<NoteStickerPlacement> = original?.stickers.orEmpty(),
+    val templatePresentation:PaperTemplatePresentation?=original?.templatePresentation,
+    val documentVisuals:PaperDocumentVisuals=original?.documentVisuals?:PaperDocumentVisuals(),val checklistRows:PaperChecklistRows?=original?.checklistRows) {
     val rich get()=richVersion==1
     private val initialBody get()=initialRichBody ?: original?.body ?: if(initialChecklist) "- [ ] " else ""
     val changed get() = title!=original?.title.orEmpty() || body!=initialBody || folderId!=initialFolderId ||
         tags!=(original?.tags?:newTags)||favorite!=(original?.favorite?:newFavorite)||pinned!=(original?.pinned?:newPinned)||
-        attachments!=(original?.attachments?:emptyList<NoteAttachment>())||stickers!=original?.stickers.orEmpty()||artIndex!=original?.artIndex||customCover!=original?.customCover||paperCoverIndex!=original?.paperCoverIndex||checklistDueAt!=original?.checklistDueAt||hideCover!=original?.hideCover||checklist!=initialChecklist||runs!=initialRuns||
+        attachments!=(original?.attachments?:emptyList<NoteAttachment>())||stickers!=original?.stickers.orEmpty()||templatePresentation!=original?.templatePresentation||checklistRows!=original?.checklistRows||documentVisuals!=(original?.documentVisuals?:PaperDocumentVisuals())||artIndex!=original?.artIndex||customCover!=original?.customCover||paperCoverIndex!=original?.paperCoverIndex||checklistDueAt!=original?.checklistDueAt||hideCover!=original?.hideCover||checklist!=initialChecklist||runs!=initialRuns||
         themeIndex!=original?.themeIndex||paperColor!=original?.paperColor||penColor!=original?.penColor
     val hasWrittenContent get()=title.isNotBlank()||body.lineSequence().any{
         if(checklist&&checklistTask(it)!=null)checklistTask(it)!!.text.isNotBlank() else it.isNotBlank()
     }
-    val valid get()=validNoteStickers(stickers)&&(hasWrittenContent||attachments.isNotEmpty()||customCover?.isValid==true||(original!=null&&hideCover==true)||stickers.isNotEmpty())
+    val valid get()=(checklistRows?.valid(body,checklist,templatePresentation?.layoutAttached==true)!=false)&&runCatching{documentVisuals.checked()}.isSuccess&&(templatePresentation?.isValid(body)!=false)&&validNoteStickers(stickers)&&(hasWrittenContent||attachments.isNotEmpty()||customCover?.isValid==true||(original!=null&&hideCover==true)||stickers.isNotEmpty()||!documentVisuals.empty)
 }
 const val noteSaveEmptyMessage="Add a title, write something, attach a file, apply your own cover, or add a sticker before saving."
 const val openingLeadNeedsWordMessage="Type a word first, then apply Opening lead."
@@ -77,7 +79,7 @@ fun applyNoteTemplate(draft:Draft,template:NoteTemplate,replaceConfirmed:Boolean
         else -> null
     } else draft.paperCoverIndex
     return draft.copy(paperCoverIndex=cover,title=template.noteTitle,body=template.body,checklist=template.checklist,
-        runs=template.runs.toList(),richVersion=1)
+        runs=template.runs.toList(),richVersion=1,templatePresentation=null,checklistRows=null)
 }
 /** Legacy raw markup is projected only when an editor is truly opened.
  * The original remains the exact saved object for optimistic conflict checks. */
@@ -288,6 +290,7 @@ internal object DraftCheckpointCodec {
     fun decodeDraftObject(o:JSONObject):Pair<Draft,MediaHandoffTicket?>{
         val version=o.get("version") as? Int?:throw InvalidNotebook()
         require(version in 1..draftReadSchemaVersion)
+        val documents=PaperVisualTable(o,version>=10)
         fun requiresRichFields(value:JSONObject,editor:Boolean){
             val keys=if(editor)listOf("richVersion","runs","initialRichBody","initialRuns")else listOf("richVersion","runs")
             if(version>=2)require(keys.all{value.has(it)})
@@ -323,7 +326,7 @@ internal object DraftCheckpointCodec {
                 if(v.isNull("richVersion"))null else (v.get("richVersion") as? Int?:throw InvalidNotebook()),richRunsFromJson(v),
                 if(v.isNull("legacyTextSource"))null else v.draftString("legacyTextSource"),
                 if(v.isNull("themeIndex"))null else v.draftInt("themeIndex"),if(v.isNull("paperColor"))null else v.draftString("paperColor"),
-                if(v.isNull("penColor"))null else v.draftString("penColor"),readCustomCover(v),if(v.isNull("paperCoverIndex"))null else v.draftInt("paperCoverIndex"),if(v.isNull("checklistDueAt"))null else v.draftLong("checklistDueAt"),if(v.isNull("archivedAt"))null else v.draftLong("archivedAt"),if(v.isNull("hideCover"))null else (v.get("hideCover") as? Boolean?:throw InvalidNotebook()),readNoteStickers(v,version>=9))
+                if(v.isNull("penColor"))null else v.draftString("penColor"),readCustomCover(v),if(v.isNull("paperCoverIndex"))null else v.draftInt("paperCoverIndex"),if(v.isNull("checklistDueAt"))null else v.draftLong("checklistDueAt"),if(v.isNull("archivedAt"))null else v.draftLong("archivedAt"),if(v.isNull("hideCover"))null else (v.get("hideCover") as? Boolean?:throw InvalidNotebook()),readNoteStickers(v,version>=9),readTemplatePresentation(v,version>=10,v.draftString("body")),documents.read(v),PaperChecklistRows.read(v,version>=11,v.draftString("body"),v.draftBool("checklist"),v.optJSONObject("templatePresentation")?.optBoolean("layoutAttached")==true))
         }
         val draft=Draft(original,o.draftString("title"),o.draftString("body"),str("folder"),list("newTags"),
             o.draftBool("newFavorite"),o.draftBool("newArchived"),o.draftBool("needsAttachment"),o.draftBool("newPinned"),
@@ -331,7 +334,9 @@ internal object DraftCheckpointCodec {
             readAttachments(o.getJSONArray("attachments")),if(o.isNull("art"))null else o.draftInt("art"),savedId,o.draftLong("created"),o.draftLong("modified"),o.draftBool("initialChecklist"),
             if(o.isNull("richVersion"))null else (o.get("richVersion") as? Int?:throw InvalidNotebook()),richRunsFromJson(o),str("initialRichBody"),
             if(o.has("initialRuns"))richRunsFromJson(o,"initialRuns")else original?.runs?:emptyList(),str("legacyTextSource"),
-            if(o.isNull("themeIndex"))null else o.draftInt("themeIndex"),str("paperColor"),str("penColor"),readCustomCover(o),if(o.isNull("paperCoverIndex"))null else o.draftInt("paperCoverIndex"),if(o.isNull("checklistDueAt"))null else o.draftLong("checklistDueAt"),if(o.isNull("hideCover"))null else (o.get("hideCover") as? Boolean?:throw InvalidNotebook()),readNoteStickers(o,version>=9))
+            if(o.isNull("themeIndex"))null else o.draftInt("themeIndex"),str("paperColor"),str("penColor"),readCustomCover(o),if(o.isNull("paperCoverIndex"))null else o.draftInt("paperCoverIndex"),if(o.isNull("checklistDueAt"))null else o.draftLong("checklistDueAt"),if(o.isNull("hideCover"))null else (o.get("hideCover") as? Boolean?:throw InvalidNotebook()),readNoteStickers(o,version>=9),readTemplatePresentation(o,version>=10,o.draftString("body")),documents.read(o),PaperChecklistRows.read(o,version>=11,o.draftString("body"),o.draftBool("checklist"),o.optJSONObject("templatePresentation")?.optBoolean("layoutAttached")==true))
+        require((version==11)==(draft.checklistRows!=null||original?.checklistRows!=null))
+        documents.finish()
         require(validNoteAppearance(draft.artIndex,draft.themeIndex,draft.paperColor,draft.penColor,draft.customCover,draft.paperCoverIndex,draft.hideCover))
         if(original!=null)require(validNoteAppearance(original.artIndex,original.themeIndex,original.paperColor,original.penColor,original.customCover,original.paperCoverIndex,original.hideCover)&&
             (original.archived||original.archivedAt==null))
@@ -364,9 +369,13 @@ internal object DraftCheckpointCodec {
             .put("richVersion",n.richVersion?:JSONObject.NULL).put("runs",richRunsJson(n.runs))
             .put("themeIndex",n.themeIndex?:JSONObject.NULL).put("paperColor",n.paperColor?:JSONObject.NULL).put("penColor",n.penColor?:JSONObject.NULL)
             .put("customCover",customCoverJson(n.customCover))
-            .apply{n.legacyTextSource?.let{put("legacyTextSource",it)}; n.paperCoverIndex?.let{put("paperCoverIndex",it)}; n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)};n.archivedAt?.let{put("archivedAt",it)};if(n.stickers.isNotEmpty())put("stickerPlacements",noteStickersJson(n.stickers))}}
+            .apply{writeTemplatePresentation(n.templatePresentation,n.body);n.documentVisuals.writeTo(this);writeRows(n.checklistRows,n.body,n.checklist,n.templatePresentation?.layoutAttached==true);n.legacyTextSource?.let{put("legacyTextSource",it)}; n.paperCoverIndex?.let{put("paperCoverIndex",it)}; n.checklistDueAt?.let{put("checklistDueAt",it)};n.hideCover?.let{put("hideCover",it)};n.archivedAt?.let{put("archivedAt",it)};if(n.stickers.isNotEmpty())put("stickerPlacements",noteStickersJson(n.stickers))}}
         // Older editors must reject this checkpoint instead of dropping its styling.
+        val visuals=PaperVisualTable.encode(listOfNotNull(d.documentVisuals,d.original?.documentVisuals))
         val version=when{
+            d.checklistRows!=null||d.original?.checklistRows!=null->11
+            visuals.length()>0->10
+            d.templatePresentation!=null||d.original?.templatePresentation!=null->10
             d.stickers.isNotEmpty()||d.original?.stickers?.isNotEmpty()==true->9
             d.original?.archivedAt!=null||(d.paperCoverIndex?:-1)>=10||(d.original?.paperCoverIndex?:-1)>=10->8
             (d.paperCoverIndex?:-1)>=5||(d.original?.paperCoverIndex?:-1)>=5||d.checklistDueAt!=null||d.original?.checklistDueAt!=null||d.hideCover!=null||d.original?.hideCover!=null||
@@ -384,7 +393,7 @@ internal object DraftCheckpointCodec {
             .put("runs",richRunsJson(d.runs)).put("initialRichBody",d.initialRichBody?:JSONObject.NULL).put("initialRuns",richRunsJson(d.initialRuns))
             .put("themeIndex",d.themeIndex?:JSONObject.NULL).put("paperColor",d.paperColor?:JSONObject.NULL).put("penColor",d.penColor?:JSONObject.NULL)
             .put("customCover",customCoverJson(d.customCover))
-            .apply{d.legacyTextSource?.let{put("legacyTextSource",it)}
+            .apply{writeTemplatePresentation(d.templatePresentation,d.body);d.documentVisuals.writeTo(this);writeRows(d.checklistRows,d.body,d.checklist,d.templatePresentation?.layoutAttached==true);if(visuals.length()>0)put("visualAssets",visuals);d.legacyTextSource?.let{put("legacyTextSource",it)}
                 d.paperCoverIndex?.let{put("paperCoverIndex",it)}
                 d.checklistDueAt?.let{put("checklistDueAt",it)};d.hideCover?.let{put("hideCover",it)}
                 if(d.stickers.isNotEmpty())put("stickerPlacements",noteStickersJson(d.stickers))
@@ -394,6 +403,7 @@ internal object DraftCheckpointCodec {
 
     fun encodeDraftRecord(d:Draft,handoff:MediaHandoffTicket?=null):ByteArray {
         val bytes=strictLocalJsonBytes(encodeDraftObject(d,handoff))
+        if((!d.documentVisuals.empty||d.original?.documentVisuals?.empty==false)&&bytes.size>MAX_PAPER_NOTEBOOK_EXPORT_BYTES)throw InvalidNotebook()
         if(decodeDraftRecord(bytes)!=(d to handoff))throw InvalidNotebook()
         return bytes
     }

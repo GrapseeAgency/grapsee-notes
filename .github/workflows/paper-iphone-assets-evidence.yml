@@ -24,15 +24,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install bounded independent original-pixel verifier dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/paper-iphone-assets-python"
-          "$RUNNER_TEMP/paper-iphone-assets-python/bin/python" -m pip install 'Pillow==13.0.0' 'numpy==2.3.5'
-          echo "$RUNNER_TEMP/paper-iphone-assets-python/bin" >> "$GITHUB_PATH"
-          if ! command -v pdftoppm;then brew install poppler;fi
-          command -v pdftoppm
       - name: Build exact iPhone source and verify real code and fixture
         id: build
         shell: bash
@@ -42,8 +33,6 @@ jobs:
           python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-before.json"
           printf 'sha=%s\n' "$GITHUB_SHA" > "$EVIDENCE/revision.txt"
           xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
-          python3 -m unittest discover -s tools -p 'test_paper_iphone_assets_receipt.py' 2>&1 | tee "$EVIDENCE/receipt-unit-tests.log"
-          python3 tools/verify-iphone-native-sticker-export-pixels.py --self-test ios/App/PaperAssets/starter > "$EVIDENCE/pixel-verifier-synthetic-self-test.log"
           (cd ios; swift test) 2>&1 | tee "$EVIDENCE/core-tests.log"
           printf '0\n' > "$EVIDENCE/core-status.txt"
           DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 16"))')"
@@ -100,16 +89,83 @@ jobs:
         timeout-minutes: 48
         shell: bash
         run: bash tools/paper-iphone-assets-case.sh Dark cover-folder
-      - name: Seal genuine native UI original artwork and independent exported pixels
-        if: always()
+      - name: Confirm exact actual UI source unchanged after all four native journeys
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
         shell: bash
-        run: python3 tools/paper_iphone_assets_receipt.py --partition ui --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
-      - name: Preserve native evidence including actual failures
+        run: |
+          set -euo pipefail
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/source-manifest-after-cases.json"
+          cmp "$EVIDENCE/source-manifest-before.json" "$EVIDENCE/source-manifest-after-cases.json"
+      - name: Preserve complete original native results and hash actual macOS raw evidence
+        if: always() && !cancelled()
+        shell: bash
+        run: python3 tools/paper_iphone_assets_raw_transfer.py create --evidence "$EVIDENCE" --runner-temp "$RUNNER_TEMP" --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload immutable actual macOS native originals including any failures
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: grapsee-paper-iphone-assets-ui-${{ github.run_attempt }}
+          name: grapsee-paper-iphone-assets-ui-raw-${{ github.run_attempt }}
           path: ${{ runner.temp }}/paper-iphone-assets-ui/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+  iphone-ui-receipt:
+    needs: [iphone-ui]
+    if: always() && !cancelled() && needs.iphone-ui.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NATIVE_JOB_RESULT: ${{ needs.iphone-ui.result }}
+    steps:
+      - name: Initialize independent receipt output
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'RAW=%s\nEVIDENCE=%s\n' "$RUNNER_TEMP/paper-iphone-assets-ui-raw" "$RUNNER_TEMP/paper-iphone-assets-ui-receipt" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-iphone-assets-ui-raw" "$RUNNER_TEMP/paper-iphone-assets-ui-receipt"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download ONLY this run attempt's immutable actual macOS originals
+        uses: actions/download-artifact@v4
+        with:
+          name: grapsee-paper-iphone-assets-ui-raw-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-iphone-assets-ui-raw
+      - name: Exact Linux independent Poppler verifier dependencies and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/paper_iphone_assets_source.py > "$EVIDENCE/ubuntu-source-manifest.json"
+          python3 -m venv "$RUNNER_TEMP/paper-iphone-assets-python"
+          "$RUNNER_TEMP/paper-iphone-assets-python/bin/python" -m pip install 'Pillow==13.0.0' 'numpy==2.3.5' 2>&1 | tee "$EVIDENCE/python-dependencies.log"
+          echo "$RUNNER_TEMP/paper-iphone-assets-python/bin" >> "$GITHUB_PATH"
+          timeout 90 sudo -n apt-get update > "$EVIDENCE/poppler-package-index.log" 2>&1
+          timeout 120 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends poppler-utils > "$EVIDENCE/poppler-install.log" 2>&1
+          command -v pdftoppm
+          pdftoppm -v > "$EVIDENCE/poppler-version.txt" 2>&1
+      - name: Actual independent verifier preflight (synthetic tests only, no native credit)
+        id: verifier_preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools -p 'test_paper_iphone_assets_receipt.py' 2>&1 | tee "$EVIDENCE/receipt-unit-tests.log"
+          python3 -m unittest discover -s tools -p 'test_paper_iphone_assets_raw_transfer.py' 2>&1 | tee "$EVIDENCE/raw-transfer-unit-tests.log"
+          python3 tools/verify-iphone-native-sticker-export-pixels.py --self-test ios/App/PaperAssets/starter > "$EVIDENCE/pixel-verifier-synthetic-self-test.log"
+      - name: Independently seal exact original native and exported pixels (no fallback)
+        if: always() && !cancelled()
+        shell: bash
+        env:
+          VERIFIER_PREFLIGHT_RESULT: ${{ steps.verifier_preflight.conclusion }}
+        run: |
+          set -euo pipefail
+          python3 tools/paper_iphone_assets_raw_transfer.py seal --evidence "$RAW" --output "$EVIDENCE" --local-source "$EVIDENCE/ubuntu-source-manifest.json" --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --native-result "$NATIVE_JOB_RESULT" --preflight-result "$VERIFIER_PREFLIGHT_RESULT"
+      - name: Preserve strict independent receipt linked to immutable original artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-iphone-assets-ui-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-iphone-assets-ui-receipt/
           if-no-files-found: error
           retention-days: 7
   iphone-selected-pack:

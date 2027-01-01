@@ -132,6 +132,23 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         item.adjust(toNormalizedSliderPosition:fraction)
         wait("Actual slider did not change "+id){self.label(item) != before}
     }
+    private func dragMeasuredNativeOuterStrip(_ app:XCUIApplication,_ id:String,initial:String){
+        // Supplemental actual physical drag only after the existing
+        // canonical resting capture. This top strip was outside the old
+        // measured 31pt native control; prove the actual value changes.
+        let item=actionable(app,id)
+        hitTarget(app,id);XCTAssertEqual(item.elementType,.slider)
+        XCTAssertEqual(item.value as? String,initial)
+        XCTAssertTrue(frameVisible(app,item,hit:true),"Actual complete foreground native slider "+id)
+        let from=item.coordinate(withNormalizedOffset:CGVector(dx:0.24,dy:0.08))
+        let to=item.coordinate(withNormalizedOffset:CGVector(dx:0.73,dy:0.08))
+        from.press(forDuration:0.12,thenDragTo:to)
+        wait("Actual full44 native outer strip did not change "+id){
+            guard let value=item.value as? String,value != initial else{return false}
+            let suffix=initial.hasSuffix(" px") ? " px":"%"
+            return value.hasSuffix(suffix) && Double(value.dropLast(suffix.count)) != nil
+        }
+    }
     // The actual UISlider must respond to touches in the extra physical
     // 44pt area, not only report a padded accessibility frame. These two
     // controls have exact externally observable integer step readouts.
@@ -235,6 +252,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         case "11.03":return "advanced-workspace-brush-library"
         case "11.04":return "advanced-workspace-brush-editor"
         case "11.07":return "advanced-workspace-colour-studio"
+        case "11.13":return "advanced-workspace-typography"
         case "11.14":return "advanced-workspace-materials"
         case "11.20":return "advanced-workspace-presets"
         case "11.08":return "advanced-workspace-shapes"
@@ -467,6 +485,22 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
                 preview.exists && (preview.value as? String)=="Rendered"
         }
         capture(app,marker:"advanced-brush-list-scroll",controls:cards+favorites+groups+["advanced-brush-size","advanced-brush-opacity","paper-brush-edit"],content:["advanced-library-stroke-preview"])
+        let studio="advanced-brush-profile-advanced.paper-studio-pen",sizeID="advanced-brush-size",opacityID="advanced-brush-opacity"
+        XCTAssertTrue(el(app,studio).isSelected)
+        dragMeasuredNativeOuterStrip(app,sizeID,initial:"6 px")
+        XCTAssertEqual(el(app,opacityID).value as? String,"100%")
+        let changedSize=el(app,sizeID).value as? String
+        dragMeasuredNativeOuterStrip(app,opacityID,initial:"100%")
+        XCTAssertEqual(el(app,sizeID).value as? String,changedSize)
+        // The disposable original Studio pen fixture has saved size6 and
+        // opacity1. Actual selection of a different profile then Studio
+        // reloads its saved settings (not an approximate pixel drag).
+        tap(app,fine);wait("Actual different brush selected"){self.el(app,fine).isSelected}
+        tap(app,studio)
+        wait("Actual saved Studio pen settings were restored"){
+            self.el(app,studio).isSelected && self.el(app,sizeID).value as? String=="6 px" &&
+            self.el(app,opacityID).value as? String=="100%"
+        }
         tap(app,fine)
         wait("Real brush selection did not change"){self.el(app,fine).isSelected}
         let favorite="advanced-brush-favourite-advanced.paper-fine-liner"
@@ -475,11 +509,22 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         wait("Favourite did not toggle"){self.el(app,favorite).isSelected != before}
         tap(app,"paper-brush-edit")
         XCTAssertTrue(el(app,"paper-brush-test-surface").waitForExistence(timeout:15))
-        proof(app,"Selected actual Fine liner, changed its real favourite flag, and opened its Brush Editor.",ids:["paper-brush-test-surface","paper-brush-taper"])
+        proof(app,"Actual full44 Size and Opacity outer-strip changes and saved Studio pen restored by real profile selection; selected actual Fine liner, changed its real favourite flag, and opened its Brush Editor.",ids:["paper-brush-test-surface","paper-brush-taper"])
     }
     func testPaper1104BrushEditor() {
         let app=open("11.04",page:"brush-editor")
         capture(app,marker:"paper-brush-test-surface",controls:["paper-brush-test-reset","advanced-brush-shape-source","advanced-brush-property-spacing","advanced-brush-property-smoothing","paper-brush-taper","paper-brush-pressure"])
+        let measured=["advanced-brush-property-spacing","advanced-brush-property-smoothing","paper-brush-taper"]
+        let original=["12%","65%","47%"],restore:[CGFloat]=[(0.12-0.04)/(1-0.04),0.65,0.47]
+        for i in measured.indices{
+            XCTAssertEqual(measured.map{el(app,$0).value as? String},original.map{Optional($0)})
+            dragMeasuredNativeOuterStrip(app,measured[i],initial:original[i])
+            for j in measured.indices where j != i{XCTAssertEqual(el(app,measured[j]).value as? String,original[j])}
+            el(app,measured[i]).adjust(toNormalizedSliderPosition:restore[i])
+            wait("Actual measured Brush editor slider did not restore exact original value"){
+                self.el(app,measured[i]).value as? String==original[i]
+            }
+        }
         let scratchID="paper-brush-test-surface"
         let before=objectCount(app,canvasID:scratchID)
         XCTAssertNotNil(before,"No actual scratch object-count readout")
@@ -489,7 +534,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         wait("Real scratch reset did not clear actual objects"){self.objectCount(app,canvasID:scratchID)==0}
         slide(app,"paper-brush-taper",to:0.63)
         toggle(app,"paper-brush-pressure")
-        proof(app,"Real scratch stroke +1, Reset 0, changed actual taper and pressure switch.",ids:[scratchID,"paper-brush-taper","paper-brush-pressure"])
+        proof(app,"Actual full44 spacing/smoothing/taper outer-strip changes and exact native value restoration; real scratch stroke +1, Reset 0, changed actual taper and pressure switch.",ids:[scratchID,"paper-brush-taper","paper-brush-pressure"])
     }
     func testPaper1105Selection() {
         let app=open("11.05",page:"selection")
@@ -1010,13 +1055,38 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         XCTAssertTrue(label(el(app,"advanced-typography-size")).contains("51"))
         XCTAssertTrue(el(app,"advanced-typography-align-center").isSelected)
         XCTAssertFalse(italic.isSelected)
-        capture(app,marker:"advanced-typography-font",controls:["advanced-typography-font","paper-typography-style","advanced-typography-size","advanced-typography-bold","advanced-typography-italic","advanced-typography-apply"],content:["drawing-canvas"])
+        let alignmentIDs=["advanced-typography-align-left","advanced-typography-align-center","advanced-typography-align-right"]
+        capture(app,marker:"advanced-typography-font",controls:["advanced-typography-font","paper-typography-style","advanced-typography-size"]+alignmentIDs+["advanced-typography-bold","advanced-typography-italic","advanced-typography-apply"],content:["drawing-canvas"],selected:["advanced-typography-align-center","advanced-typography-bold"])
+        dragMeasuredNativeOuterStrip(app,"advanced-typography-size",initial:"51 px")
+        XCTAssertEqual(objectCount(app),2);XCTAssertFalse(el(app,undoID).isEnabled)
+        // Leave this pending text through the genuine photo deselection,
+        // then reselect the same editable glyph to reload its exact saved
+        // font size. This is not a model-only reset or a guessed pixel drag.
+        canvas.coordinate(withNormalizedOffset:CGVector(dx:0.10,dy:0.10)).tap()
+        wait("Actual text-size draft ownership cleared"){
+            self.el(app,"advanced-typography-apply").exists && !self.el(app,"advanced-typography-apply").isEnabled
+        }
+        let sizeCleared=row();XCTAssertEqual(sizeCleared.identifier,id);XCTAssertFalse(sizeCleared.isSelected)
+        closeDetails();actualGlyph()
+        XCTAssertEqual(el(app,"advanced-typography-size").value as? String,"51 px")
+        XCTAssertEqual(objectCount(app),2);XCTAssertFalse(el(app,undoID).isEnabled)
+        // The actual five-control row is now fully visible. Exercise its
+        // real alignment controls, restore the reference draft, and verify
+        // there was no document history or extra object before original Apply.
+        for target in [alignmentIDs[0],alignmentIDs[2],alignmentIDs[1]]{
+            tap(app,target)
+            wait("Real pending text alignment not selected "+target){
+                alignmentIDs.allSatisfy{self.el(app,$0).isSelected == ($0==target)}
+            }
+            XCTAssertEqual(objectCount(app),2);XCTAssertFalse(el(app,undoID).isEnabled)
+        }
+        XCTAssertTrue(el(app,"advanced-typography-bold").isSelected);XCTAssertFalse(italic.isSelected)
         tap(app,"advanced-typography-italic");XCTAssertTrue(italic.isSelected)
         tap(app,"advanced-typography-apply");undo(app)
         actualGlyph()
         XCTAssertFalse(italic.isSelected);XCTAssertEqual(objectCount(app),2)
         XCTAssertFalse(el(app,undoID).isEnabled)
-        proof(app,"Actual original two objects, underlying photo clear stale selected text, true left-side transformed glyph selected exact original text UUID, Caveat51 center, one actual Italic Apply and Undo restored original editable artwork without extra ink or history.",ids:["advanced-typography-font","drawing-canvas","advanced-canvas-redo"])
+        proof(app,"Actual original two objects, underlying photo clear stale selected text, true left-side transformed glyph selected exact original text UUID, Caveat51 center, actual full44 Size outer-strip change and same original text reselected/restored, five native formatting targets fully visible, actual left/right/center draft roundtrip without document edit, one actual Italic Apply and Undo restored original editable artwork without extra ink or history.",ids:["advanced-typography-font","drawing-canvas","advanced-canvas-redo"])
     }
     func testPaper1114Stamps() {
         let app=open("11.14",page:"materials")
@@ -1034,6 +1104,40 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         let divider=el(app,"paper-effects-compare-divider")
         XCTAssertTrue(divider.waitForExistence(timeout:30))
         capture(app,marker:"paper-effects-before-after",controls:["paper-effects-compare-divider","advanced-effects-adjust-exposure","advanced-effects-adjust-contrast","advanced-effects-adjust-saturation","advanced-effects-adjust-temperature","advanced-effects-adjust-apply"],content:["paper-effects-before-after"])
+        // Actual full44 sliders in this ordinary short inspector: drag each
+        // real outer upper strip, verify the signed field changes alone,
+        // then restore its exact fixture value through native adjustment.
+        // No layer/history commit until the existing explicit Apply action.
+        let physicalFields=["advanced-effects-adjust-exposure","advanced-effects-adjust-contrast","advanced-effects-adjust-saturation","advanced-effects-adjust-temperature"]
+        let exactInitial=["+0.3","+14","+24","+6"],restore:[CGFloat]=[0.55,0.57,0.62,0.53]
+        let inspector=el(app,"advanced-effects-inspector")
+        for (i,id) in physicalFields.enumerated(){
+            let item=actionable(app,id);hitTarget(app,id)
+            XCTAssertEqual(item.elementType,.slider);XCTAssertTrue(inspector.exists&&inspector.isHittable)
+            XCTAssertEqual(physicalFields.map{el(app,$0).value as? String},exactInitial.map{Optional($0)})
+            let frame=item.frame
+            XCTAssertTrue(Self.nativeAXFrameContains(inspector.frame,frame))
+            for sibling in physicalFields where sibling != id{
+                let other=el(app,sibling).frame
+                XCTAssertTrue(frame.maxY<=other.minY+0.5 || other.maxY<=frame.minY+0.5 || frame.maxX<=other.minX+0.5 || other.maxX<=frame.minX+0.5,
+                    "Actual effect sliders cannot have overlapping touch targets")
+            }
+            XCTAssertTrue(Self.foregroundNativeAXContains(app.debugDescription,route:"advanced-workspace-effects",type:"Slider",id:id,label:item.label,frame:frame))
+            // Upper strip was outside the previous intrinsic31pt actual hit.
+            let start=item.coordinate(withNormalizedOffset:CGVector(dx:0.23,dy:0.10))
+            let end=item.coordinate(withNormalizedOffset:CGVector(dx:0.76,dy:0.10))
+            start.press(forDuration:0.12,thenDragTo:end)
+            wait("Real full44 outer-strip effect adjustment did not change "+id){
+                guard item.exists,let value=item.value as? String,value != exactInitial[i],Double(value) != nil else{return false}
+                return value.hasPrefix("+") || value.hasPrefix("-")
+            }
+            for j in physicalFields.indices where j != i{XCTAssertEqual(el(app,physicalFields[j]).value as? String,exactInitial[j])}
+            XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Native pending effect slider must not commit history")
+            item.adjust(toNormalizedSliderPosition:restore[i])
+            wait("Real native adjustment did not restore signed field "+id){(item.value as? String)==exactInitial[i]}
+            XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        }
+        wait("Actual restored comparison rendered before original divider proof"){divider.exists}
         let before=label(divider)
         // Use an actual horizontal pointer drag across the image, not an
         // accessibility-only mock reading.

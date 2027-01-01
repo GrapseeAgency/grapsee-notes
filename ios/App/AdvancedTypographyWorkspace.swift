@@ -19,7 +19,10 @@ struct AdvancedTypographyWorkspace:View{
     @Binding var engine:DrawingEngine
     @Environment(\.grapseePaperEnabled) private var paper
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var paperCalligraphy=false
+    @State private var paperNativeTextActive=false
+    @State private var paperNativeTextIncarnation=UUID()
     @State private var paperMore=false
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @Environment(\.advancedLayoutVisibility) private var layout
@@ -42,6 +45,27 @@ struct AdvancedTypographyWorkspace:View{
     private let families=["caveat","cormorant-garamond","fraunces","noto-serif-bengali","system-serif","system-sans","system-mono"]
     private var textObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.kind=="text" && $0.shape != "diagram-note"}}
     private var selectedObject:DrawingObject?{textObjects.first{$0.id==selectedID}}
+    private struct PaperNativeTextScope:Equatable{
+        let documentID:String
+        let frameID:String
+        let layerID:String
+        let selection:Set<String>
+        let selectedID:String?
+        let original:DrawingObject?
+    }
+    private var paperNativeTextScope:PaperNativeTextScope{
+        .init(documentID:engine.document.id,frameID:engine.document.activeFrameId,layerID:engine.document.activeLayerId,
+              selection:engine.selection,selectedID:selectedID,original:selectedObject)
+    }
+    private var paperNativeTextAvailable:Bool{
+        let actualTextID=textObjects.last(where:{engine.selection.contains($0.id)})?.id
+        return paper && paperNativeTextActive && !paperCalligraphy && layout.right && overlay==nil &&
+            actualTextID==selectedID && (selectedID==nil || selectedObject != nil)
+    }
+    private func invalidatePaperNativeText(){paperNativeTextIncarnation=UUID()}
+    private func paperNativeTextPageChange(_ target:AdvancedDrawingPage){invalidatePaperNativeText();onPageChange(target)}
+    private func paperNativeTextClose(){invalidatePaperNativeText();onClose()}
+    private func paperNativeTextMore(){invalidatePaperNativeText();onMore()}
     private var vectorObjects:[DrawingObject]{engine.document.activeLayer.objects.filter{$0.vectorRegion != nil}}
     private var recentStyles:[AdvancedTextStyle]{
         var result:[AdvancedTextStyle]=[]
@@ -63,31 +87,39 @@ struct AdvancedTypographyWorkspace:View{
             if let overlay{overlayView(overlay)}
             if !message.isEmpty{VStack{Spacer();Text(message).padding(9).modifier(AdvancedPlate(radius:12)).padding(8).accessibilityIdentifier("advanced-typography-feedback")}.allowsHitTesting(false)}
         }.onAppear{
+            if paper{paperNativeTextActive=true;invalidatePaperNativeText()}
             style.fillColor=engine.brush.color;x=Double(engine.document.width)*0.23;y=Double(engine.document.height)*0.32
             // A real Paper Text workspace picks existing objects, never
             // paints with the previously active ink before the first touch.
             if paper && !paperCalligraphy && engine.toolId != "select.rect"{_ = engine.selectTool("select.rect")}
             if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}
             else if paper,engine.selection.isEmpty,textObjects.count==1,let item=textObjects.first{select(item)}
-        }.onChange(of:engine.selection){_ in syncCanvasTextSelection()}
-            .onChange(of:engine.document.activeLayerId){_ in selectedID=nil;content=""}
+        }.onDisappear{
+            if paperNativeTextActive{paperNativeTextActive=false;invalidatePaperNativeText()}
+        }.onChange(of:paper){enabled in
+            paperNativeTextActive=enabled;invalidatePaperNativeText()
+        }.onChange(of:paperNativeTextScope){_ in if paper{invalidatePaperNativeText()}}
+            .onChange(of:engine.selection){_ in syncCanvasTextSelection()}
+            .onChange(of:engine.document.activeLayerId){_ in
+                if paper{invalidatePaperNativeText()};selectedID=nil;content=""
+            }
             .onChange(of:selectedObject){item in if let item,!paper || engine.selection.contains(item.id){select(item)}}
     }
     private var paperTypographyPage:some View{
-        PaperAdvancedColumns(engine:$engine,page:.typography,onPage:onPageChange,onClose:onClose,onMore:onMore,showLeft:layout.left,showRight:layout.right,center:{
+        PaperAdvancedColumns(engine:$engine,page:.typography,onPage:paperNativeTextPageChange,onClose:paperNativeTextClose,onMore:paperNativeTextMore,showLeft:layout.left,showRight:layout.right,center:{
             PaperAdvancedLiveCanvas(engine:$engine,zoom:$zoom,pan:pan,showGuides:layout.guides,textSelectionContour:!paperCalligraphy)
         },inspector:{
             ScrollView(.vertical,showsIndicators:false){
                 VStack(alignment:.leading,spacing:1){
                     PaperAdvancedSegments(items:[false,true],selection:paperCalligraphy,title:{$0 ? "Calligraphy":"Text"},
                         id:{$0 ? "paper-typography-calligraphy":"paper-typography-text"},choose:{value in
-                            paperCalligraphy=value;inputFocused=false
+                            if paperCalligraphy != value{invalidatePaperNativeText()};paperCalligraphy=value;inputFocused=false
                             if value{calligraphy()}else{_ = engine.selectTool("select.rect");syncCanvasTextSelection()}
                         })
                     if paperCalligraphy{
                         PaperCopy(value:"Draw lettering directly on the canvas.",size:13,color:p.secondary).padding(.vertical,5)
                         Button("Choose calligraphy pen"){calligraphy()}.frame(minHeight:44).accessibilityIdentifier("paper-calligraphy-pen")
-                        Button("Brush settings"){onPageChange(.brushEditor)}.frame(minHeight:44)
+                        Button("Brush settings"){paperNativeTextPageChange(.brushEditor)}.frame(minHeight:44)
                     }else{
                         paperTextProperties
                     }
@@ -107,7 +139,7 @@ struct AdvancedTypographyWorkspace:View{
             PaperAdvancedMenu(title:"Style",items:weights,selection:style.weight,
                 label:{value in switch value{case 100:return "Thin";case 200:return "Extra light";case 300:return "Light";case 400:return "Regular";case 500:return "Medium";case 600:return "Semibold";case 700:return "Bold";case 800:return "Extra bold";default:return "Black"}},
                 id:"paper-typography-style",choose:{style.weight=$0})
-            PaperAdvancedSlider(title:"Size",value:$style.fontSize,range:1...512,step:1,scale:1,suffix:" px",id:"advanced-typography-size")
+            paperNativeTextSize
             ScrollView(.horizontal,showsIndicators:false){HStack(spacing:0){
                 paperTextToggle("AlignLeft","Align left","advanced-typography-align-left",selected:style.alignment=="left"){style.alignment="left"}
                 paperTextToggle("AlignCenter","Align center","advanced-typography-align-center",selected:style.alignment=="center"){style.alignment="center"}
@@ -115,6 +147,11 @@ struct AdvancedTypographyWorkspace:View{
                 paperTextToggle("Bold","Bold","advanced-typography-bold",selected:style.weight>=600){style.weight=style.weight>=600 ? 400:700}
                 paperTextToggle("Italic","Italic","advanced-typography-italic",selected:style.italic){style.italic.toggle()}
             }}.frame(maxWidth:.infinity)
+                // Five actual 44pt controls need 220pt; the measured
+                // ordinary short row has 189.3pt. Borrow sixteen from each
+                // existing 18pt inset for this scroll strip only, retaining
+                // two points and the real horizontal scroll on tighter screens.
+                .padding(.horizontal,metrics.height < 410 && dynamicTypeSize <= .large ? -16:0)
             if selectedObject==nil{paperTextInput}
             PaperAdvancedPrimary(title:"Apply text",id:"advanced-typography-apply",disabled:engine.document.activeLayer.locked || content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty){applyText()}
             if selectedObject != nil{
@@ -122,6 +159,18 @@ struct AdvancedTypographyWorkspace:View{
                 Button("New text"){newText();inputFocused=true}.frame(minHeight:44).accessibilityIdentifier("paper-typography-new")
             }
         }
+    }
+    private var paperNativeTextSize:some View{
+        let lease=PaperMeasuredSliderLease(incarnation:paperNativeTextIncarnation,scope:paperNativeTextScope)
+        let rendered=style.fontSize
+        func current()->Bool{
+            lease.permits(paperNativeTextScope,incarnation:paperNativeTextIncarnation,active:paperNativeTextAvailable)
+        }
+        let binding=Binding<Double>(get:{current() ? style.fontSize:rendered},set:{value in
+            guard current() else{return};style.fontSize=value
+        })
+        return PaperAdvancedSlider(title:"Size",value:binding,range:1...512,step:1,scale:1,suffix:" px",id:"advanced-typography-size",
+                                   renderedNativeOwner:lease.incarnation).disabled(!paperNativeTextAvailable)
     }
     private var paperTextInput:some View{
         TextField("Type your text",text:$content,axis:.vertical).font(GrapseePaperTypography.font(13))
@@ -399,16 +448,17 @@ struct AdvancedTypographyWorkspace:View{
         }}
     }
     private func calligraphy(){if engine.selectTool("ink.calligraphy"){toast("Calligraphy pen selected. Draw on the canvas.")}else{toast("Calligraphy pen unavailable")}}
-    private func newText(){selectedID=nil;content="";tab = .text;inputFocused=false;if paper{engine.clearSelection()}}
+    private func newText(){if paper{invalidatePaperNativeText()};selectedID=nil;content="";tab = .text;inputFocused=false;if paper{engine.clearSelection()}}
     private func syncCanvasTextSelection(){
         if let item=textObjects.last(where:{engine.selection.contains($0.id)}){select(item)}
         else if paper,!paperCalligraphy,selectedID != nil{
             // An explicit selection moved away from the old text. Drop
             // that hidden target rather than applying edits to its UUID.
-            selectedID=nil;content="";inputFocused=false
+            invalidatePaperNativeText();selectedID=nil;content="";inputFocused=false
         }
     }
     private func select(_ item:DrawingObject){
+        if paper{invalidatePaperNativeText()}
         selectedID=item.id;content=item.text
         if !engine.selection.contains(item.id){_ = engine.selectAdvancedObject(item.id)}
         if let actual=item.advancedText{style=actual}else{style=AdvancedTextStyle(family:item.fontStyle=="mono" ? "system-mono":item.fontStyle=="sans" ? "system-sans":"system-serif",fontSize:item.size,weight:item.fontStyle=="bold" ? 700:400,italic:item.fontStyle=="italic",fillColor:item.color,fillOpacity:item.opacity)}
@@ -417,6 +467,7 @@ struct AdvancedTypographyWorkspace:View{
     private func applyText(){
         let text=content.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty,text.utf16.count<=2000,x.isFinite,y.isFinite else{toast("Enter text and valid position");return}
+        if paper{invalidatePaperNativeText()}
         inputFocused=false
         let point=GeometryPoint(x:x,y:y)
         if let selectedID{

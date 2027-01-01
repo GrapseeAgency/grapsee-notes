@@ -1135,7 +1135,7 @@ private fun ExpDetail(s:ExpandedStyle,m:NotesModel,snap:NotebookSnapshot,id:Stri
             } else if(trimmed.startsWith("- [x] ",true)||trimmed.startsWith("- [ ] ")){
                 Row(Modifier.padding(start=s.d(54),bottom=s.d(4)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(s.d(9))){
                     val checked=trimmed[3].lowercaseChar()=='x'
-                    Box(Modifier.size(s.d(32)).testTag("detail-check-"+lineIndex).toggleable(value=checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(id,lineIndex)}).clip(RoundedCornerShape(s.d(5))).background(if(checked)s.selected else Color.Transparent).border(s.d(2),s.edge,RoundedCornerShape(s.d(5))),contentAlignment=Alignment.Center){if(checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(s.d(23)))}
+                    Box(Modifier.size(s.d(32)).testTag("detail-check-"+lineIndex).toggleable(value=checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(id,lineIndex,note)}).clip(RoundedCornerShape(s.d(5))).background(if(checked)s.selected else Color.Transparent).border(s.d(2),s.edge,RoundedCornerShape(s.d(5))),contentAlignment=Alignment.Center){if(checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(s.d(23)))}
                     ExpRichText(s,trimmed.drop(6),22)
                 }
             } else if(Regex("^\\d+[.)]\\s+").containsMatchIn(trimmed)){
@@ -1230,7 +1230,7 @@ fun ExpandedNotesPage(m:NotesModel,destination:ExpandedDestination,onBack:()->Un
             ExpandedDestination.Create->{PaperCreatePage(m,onBack,onNavigate,onScan);return}
             ExpandedDestination.Attachments->{PaperAttachmentsPage(m,onBack,onOpenAttachment);return}
             is ExpandedDestination.AttachmentPreview->{PaperAttachmentPreview(m,destination.noteId,destination.attachmentId,onBack,onOpenAttachment,sort=destination.sort);return}
-            ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());val originPage=m.visiblePageStateKey;if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_->m.beginPaperTemplate(template,originPage)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}
+            ExpandedDestination.Templates->{val catalog=m.noteCatalog;val p=GrapseePaperPalette(notesDarkTheme());val originPage=m.visiblePageStateKey;if(catalog!=null)PaperTemplateLibrary(m,catalog,p,onBack,draft=null,onUse={template,_,prepared->m.beginPaperTemplate(template,originPage,prepared)},fullDialog=false)else PaperPortraitPage(p,"paper-templates-loading"){PaperPageHeader(p,"Templates",onBack);PaperText(m.noteCatalogError?:"Opening templates…",p,14f)};return}
             is ExpandedDestination.ShareNote->{PaperShareNotePage(m,destination.id,onBack);return}
             is ExpandedDestination.Collection->{if(destination.id.startsWith("tag:"))PaperTagDetail(m,destination.id.substringAfter(':'),onBack,onNavigate)else PaperCollectionDetail(m,destination.id,onBack,onNavigate);return}
             ExpandedDestination.Favorites->{PaperFavoritesPage(m,onBack,onNavigate);return}
@@ -1396,7 +1396,7 @@ private fun ExpRichDocumentLine(s:ExpandedStyle,note:Note,line:String,index:Int,
             if(headingGlyph!=null)ExpandedIcon(headingGlyph,s.gold,Modifier.size(s.d(39)))
             if(callout)ExpandedIcon(ExpandedGlyph.Callout,s.gold,Modifier.size(maxOf(s.d(36),16.dp)).padding(top=s.d(2)))
             if(task!=null)Box(Modifier.size(s.target(36)).testTag("detail-check-"+index)
-                .toggleable(value=task.checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(note.id,index)}),contentAlignment=Alignment.Center){
+                .toggleable(value=task.checked,enabled=!m.busy,role=Role.Checkbox,onValueChange={m.toggleChecklist(note.id,index,note)}),contentAlignment=Alignment.Center){
                 Box(Modifier.size(s.d(28)).clip(RoundedCornerShape(s.d(5))).background(if(task.checked)s.selected else Color.Transparent)
                     .border(s.d(2),s.edge,RoundedCornerShape(s.d(5))),contentAlignment=Alignment.Center){if(task.checked)ExpandedIcon(ExpandedGlyph.Tick,s.selectedText,Modifier.size(s.d(21)))}
             }

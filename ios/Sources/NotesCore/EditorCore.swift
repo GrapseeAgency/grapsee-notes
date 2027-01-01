@@ -38,6 +38,9 @@ struct NoteTemplate: Codable, Identifiable, Equatable, Sendable {
     let body:String
     let checklist:Bool
     let runs:[RichRun]
+    // Ephemeral exact preview owner; never serialize into old template sidecars.
+    var preparedPaper:PaperTemplatePresentation?=nil
+    private enum CodingKeys:String,CodingKey{case id,title,description,noteTitle,body,checklist,runs}
     var kind:NoteKind {checklist ? .checklist:.note}
     var richRuns:[RichRun] {runs}
     var isValid:Bool {
@@ -149,7 +152,16 @@ struct EditorDraft: Codable, Equatable, Sendable {
     let original: Note?
     let origin: String?
     var title: String
-    var body: String
+    var body: String {
+        didSet {
+            // An edit not bound to a known field must not reinterpret text
+            // under a different structural label. Retain all typed metadata.
+            if !oldValue.utf16.elementsEqual(body.utf16){checklistRows=nil}
+            if let p=templatePresentation,p.layoutAttached,!oldValue.utf16.elementsEqual(body.utf16) {
+                templatePresentation=p.detached()
+            }
+        }
+    }
     var updatedAt: Date
     var folderId: String?
     var artworkIndex: Int?
@@ -165,11 +177,19 @@ struct EditorDraft: Codable, Equatable, Sendable {
     var favorite: Bool
     var archived: Bool
     var attachments: [NoteAttachment]
-    var kind: NoteKind
+    var kind: NoteKind{didSet{if kind != .checklist{checklistRows=nil}}}
     var richVersion: Int? = nil
     var legacyTextSource: String? = nil
     private var storedRichRuns: [RichRun]? = nil
     private var storedTypingStyles: [String:String]? = nil
+    @SparseVisual var inlineVisuals:[PaperInlineVisual]? = nil
+    @SparseVisual var coverVisual:PaperVisual? = nil
+    @SparseVisual var paperVisual:PaperVisual? = nil
+    var hasVisuals:Bool{inlineVisuals != nil || coverVisual != nil || paperVisual != nil}
+    @SparsePaperTemplate var templatePresentation:PaperTemplatePresentation? = nil
+    @SparseChecklistRows var checklistRows:PaperChecklistRows?=nil
+    var hasChecklistIdentity:Bool{checklistRows != nil || original?.checklistRows != nil}
+    var hasTemplateMetadata:Bool{templatePresentation != nil || original?.templatePresentation != nil || hasVisuals || original?.hasVisuals==true}
     @SparseNoteStickerPlacements private var stickerPlacements:[NoteStickerPlacement] = []
     var stickers:[NoteStickerPlacement]{get{stickerPlacements}set{stickerPlacements=newValue}}
     var hasStickerMetadata:Bool{!stickerPlacements.isEmpty || original?.hasStickerMetadata==true}
@@ -186,7 +206,7 @@ struct EditorDraft: Codable, Equatable, Sendable {
         artworkIndex = note?.artworkIndex;customCover=note?.customCover;paperCoverIndex=note?.paperCoverIndex;checklistDueAt=note?.checklistDueAt;hideCover=note?.hideCover;themeIndex=note?.themeIndex;paperColor=note?.paperColor;penColor=note?.penColor; tags = note?.tags ?? []; pinned = note?.pinned ?? false
         favorite = note?.favorite ?? false; archived = note?.archived ?? false
         attachments = note?.attachments ?? []; self.kind = note?.kind ?? kind
-        richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource;stickers=note?.stickers ?? []
+        richVersion=note?.richVersion;richRuns=note?.richRuns ?? [];legacyTextSource=note?.legacyTextSource;stickers=note?.stickers ?? [];templatePresentation=note?.templatePresentation;checklistRows=note?.checklistRows;inlineVisuals=note?.inlineVisuals;coverVisual=note?.coverVisual;paperVisual=note?.paperVisual
         if note == nil {richVersion=1}
         else {promoteLegacy()}
     }
@@ -196,23 +216,23 @@ struct EditorDraft: Codable, Equatable, Sendable {
     @discardableResult
     mutating func selectArtwork(_ index:Int?)->Bool {
         guard index.map({(0...19).contains($0)}) ?? true else{return false}
-        artworkIndex=index;customCover=nil;paperCoverIndex=nil;hideCover=nil
+        coverVisual=nil;artworkIndex=index;customCover=nil;paperCoverIndex=nil;hideCover=nil
         return true
     }
     @discardableResult
     mutating func setCustomCover(_ image:NoteCoverImage)->Bool {
         guard image.isValid else{return false}
-        customCover=image;artworkIndex=nil;paperCoverIndex=nil;hideCover=nil
+        coverVisual=nil;customCover=image;artworkIndex=nil;paperCoverIndex=nil;hideCover=nil
         return true
     }
     @discardableResult
     mutating func selectPaperCover(_ index:Int?)->Bool {
         guard validPaperCover(index,artworkIndex:nil,customCover:nil) else{return false}
-        artworkIndex=nil;customCover=nil;paperCoverIndex=index;hideCover=nil
+        coverVisual=nil;artworkIndex=nil;customCover=nil;paperCoverIndex=index;hideCover=nil
         return true
     }
     @discardableResult mutating func removeCover()->Bool {
-        artworkIndex=nil;customCover=nil;paperCoverIndex=nil;hideCover=true;return true
+        coverVisual=nil;artworkIndex=nil;customCover=nil;paperCoverIndex=nil;hideCover=true;return true
     }
     var hasPaperCoverMetadata:Bool {paperCoverIndex != nil || original?.paperCoverIndex != nil}
     var hasBatchBCoverMetadata:Bool {(paperCoverIndex ?? -1)>=3 || (original?.paperCoverIndex ?? -1)>=3}
@@ -243,11 +263,32 @@ struct EditorDraft: Codable, Equatable, Sendable {
     @discardableResult
     mutating func applyTemplate(_ template:NoteTemplate,replaceConfirmed:Bool=false)->Bool {
         guard template.isValid,replaceConfirmed || !hasWrittenContent else{return false}
-        title=template.noteTitle;body=template.body;kind=template.kind
-        richVersion=1;richRuns=template.richRuns;typingStyles=[:]
+        if let p=template.preparedPaper {
+            guard p.templateId==template.id,let d=PaperDocumentTemplates.resolve(p),p.isValid(body:d.initialBody),
+                  d.groups.map(\.key)==p.groups.map(\.key),RichTextCore.valid(body:d.initialBody,version:1,runs:d.initialRuns) else{return false}
+            title=d.initialTitle;body=d.initialBody;kind=template.kind;richRuns=d.initialRuns;templatePresentation=p;checklistRows=nil
+            if artworkIndex==nil,customCover==nil,paperCoverIndex==nil,hideCover != true,let index=PaperDocumentTemplates.defaultCover(template.id){_ = selectPaperCover(index)}
+        }else{
+            templatePresentation=nil;title=template.noteTitle;body=template.body;kind=template.kind;richRuns=template.richRuns
+            if kind == .checklist{checklistRows=PaperChecklistRows.provision(body,new:true)}
+        }
+        richVersion=1;typingStyles=[:]
         selectionLocation=body.utf16.count;selectionLength=0
         return true
     }
+    /// The editor passes the field instance and rendered text, not a persistent offset.
+    /// A stale keyboard callback cannot type into a different template application.
+    mutating func replacePaperField(id:String,expected:String,newValue:String,preferred:NSRange?=nil)->Bool {
+        guard let p=templatePresentation,let range=p.fieldRanges(body:body)?[id],
+            let result=p.replacingField(id:id,expected:expected,with:newValue,body:body,runs:richRuns) else{return false}
+        if expected.utf16.elementsEqual(newValue.utf16){return true}
+        let change=RichTextCore.replacement(old:expected,new:newValue,preferred:preferred)
+        let exact=NSRange(location:range.location+change.start,length:change.oldEnd-change.start)
+        replaceText(result.0,replacing:exact)
+        templatePresentation=result.2
+        return true
+    }
+
     func leadWordRange()->NSRange? {
         let source=body as NSString
         guard source.length>0 else{return nil}
@@ -274,13 +315,16 @@ struct EditorDraft: Codable, Equatable, Sendable {
            Array(body.utf16) != Array(projected.body.utf16) || !projected.runs.isEmpty || projected.kind != kind {
             legacyTextSource=original?.body ?? body
         }
+        let priorRows=checklistRows
         body=projected.body;richRuns=projected.runs;kind=projected.kind;richVersion=1
+        if let priorRows,priorRows.valid(body:body,kind:kind,template:templatePresentation){checklistRows=priorRows}
         selectionLocation=min(selectionLocation,body.utf16.count);selectionLength=0
     }
 
     mutating func replaceText(_ value:String,replacing explicitRange:NSRange?=nil) {
         guard Array(value.utf16) != Array(body.utf16) else{return}
         let change=RichTextCore.replacement(old:body,new:value,preferred:explicitRange ?? selection)
+        let prior=templatePresentation,oldBody=body,oldRows=checklistRows
         let source=body as NSString
         let inserted=(value as NSString).substring(with:NSRange(location:change.start,length:change.newEnd-change.start))
         let atParagraphEnd=change.start==source.length || (change.start<source.length && source.character(at:change.start)==10)
@@ -289,7 +333,20 @@ struct EditorDraft: Codable, Equatable, Sendable {
             ((typingStyles["heading"] ?? inherited["heading"] ?? "") != "" || (typingStyles["bold"] ?? inherited["bold"]) == "true")
         richRuns=RichTextCore.replaceRange(old:body,new:value,runs:richRuns,start:change.start,oldEnd:change.oldEnd,
                                           newEnd:change.newEnd,typing:typingStyles)
-        body=value;richVersion=1
+        var retained:PaperTemplatePresentation?
+        if let p=prior,let ranges=p.fieldRanges(body:body){
+            let owners=ranges.filter{$0.value.location<=change.start && NSMaxRange($0.value)>=change.oldEnd}
+            if owners.count==1,let owner=owners.first{
+                let before=source.substring(with:owner.value) as NSString
+                let within=NSRange(location:change.start-owner.value.location,length:change.oldEnd-change.start)
+                let next=before.replacingCharacters(in:within,with:inserted)
+                if let result=p.replacingField(id:owner.key,expected:before as String,with:next,body:body,runs:[]),result.0.utf16.elementsEqual(value.utf16){retained=result.2}
+            }
+        }
+        body=value;if let retained{templatePresentation=retained};richVersion=1
+        if kind == .checklist,prior?.layoutAttached != true{
+            checklistRows=PaperChecklistRows.replacing(old:oldBody,new:body,prior:oldRows,range:NSRange(location:change.start,length:change.oldEnd-change.start),inserted:change.newEnd-change.start)
+        }
         selectionLocation=change.newEnd;selectionLength=0
         if startsNormal {
             // Keep the original styled paragraph. The new body paragraph has
@@ -348,8 +405,9 @@ struct EditorDraft: Codable, Equatable, Sendable {
 
     private mutating func replaceCanonicalRange(_ range:NSRange,with value:String,inherit:Bool=true) {
         let source=body as NSString
-        let old=body
+        let old=body,oldRows=checklistRows,ordinary=kind == .checklist && templatePresentation?.layoutAttached != true
         body=source.replacingCharacters(in:range,with:value)
+        if ordinary{checklistRows=PaperChecklistRows.replacing(old:old,new:body,prior:oldRows,range:range,inserted:value.utf16.count)}
         richRuns=RichTextCore.replaceRange(old:old,new:body,runs:richRuns,start:range.location,oldEnd:NSMaxRange(range),
             newEnd:range.location+value.utf16.count,typing:inherit ? typingStyles:[:],inherit:inherit)
         richVersion=1;selectionLocation=range.location+value.utf16.count;selectionLength=0
@@ -463,9 +521,10 @@ struct EditorDraft: Codable, Equatable, Sendable {
         if kind == .checklist {return !intro.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || tasks.contains{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}}
         return !body.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
-    var validContent:Bool {validNoteStickers(stickers) && (hasWrittenContent || !attachments.isEmpty || customCover?.isValid == true || (original != nil && hideCover == true) || !stickers.isEmpty)}
+    var validContent:Bool {validNoteStickers(stickers) && (hasWrittenContent || !attachments.isEmpty || customCover?.isValid == true || (original != nil && hideCover == true) || !stickers.isEmpty || templatePresentation != nil || hasVisuals)}
     var validStructure: Bool {
-        (original == nil || original?.id == id) &&
+        (original == nil || original?.id == id) && (checklistRows?.valid(body:body,kind:kind,template:templatePresentation) ?? true) && (original.map{$0.checklistRows?.valid(body:$0.body,kind:$0.kind,template:$0.templatePresentation) ?? true} ?? true) && paperValidPlacements(inlineVisuals) && paperValidPlacements(original?.inlineVisuals) && (templatePresentation?.isValid(body:body) ?? true) &&
+        (original.map{$0.templatePresentation?.isValid(body:$0.body) ?? true} ?? true) &&
         validNoteStickers(stickers) && (original?.validStickerMetadata ?? true) &&
         (artworkIndex.map { (0...19).contains($0) } ?? true) && (customCover.map{$0.isValid && artworkIndex==nil} ?? true) &&
         validPaperCover(paperCoverIndex,artworkIndex:artworkIndex,customCover:customCover) && validHiddenCover(hideCover,artworkIndex:artworkIndex,customCover:customCover,paperCoverIndex:paperCoverIndex) &&
@@ -500,14 +559,14 @@ struct EditorDraft: Codable, Equatable, Sendable {
     func matchesCommitted(_ note: Note) -> Bool {
         id == note.id && Array(title.utf16)==Array(note.title.utf16) && Array(body.utf16)==Array(note.body.utf16) && folderId == note.folderId &&
         artworkIndex == note.artworkIndex && customCover==note.customCover && paperCoverIndex==note.paperCoverIndex && checklistDueAt==note.checklistDueAt && hideCover==note.hideCover && themeIndex==note.themeIndex && paperColor==note.paperColor && penColor==note.penColor && tags == note.tags && pinned == note.pinned &&
-        favorite == note.favorite && archived == note.archived && attachments == note.attachments && stickers==note.stickers && kind == note.kind &&
+        favorite == note.favorite && archived == note.archived && attachments == note.attachments && stickers==note.stickers && templatePresentation==note.templatePresentation && checklistRows==note.checklistRows && inlineVisuals==note.inlineVisuals && coverVisual==note.coverVisual && paperVisual==note.paperVisual && kind == note.kind &&
         richVersion==note.richVersion && richRuns==note.richRuns &&
         effectiveLegacySource.map({Array($0.utf16)})==note.legacyTextSource.map({Array($0.utf16)})
     }
     func sameContent(_ other: EditorDraft) -> Bool {
         Array(title.utf16)==Array(other.title.utf16) && Array(body.utf16)==Array(other.body.utf16) && folderId == other.folderId &&
         artworkIndex == other.artworkIndex && customCover==other.customCover && paperCoverIndex==other.paperCoverIndex && checklistDueAt==other.checklistDueAt && hideCover==other.hideCover && themeIndex==other.themeIndex && paperColor==other.paperColor && penColor==other.penColor && tags == other.tags && pinned == other.pinned &&
-        favorite == other.favorite && archived == other.archived && attachments == other.attachments && stickers==other.stickers && kind == other.kind &&
+        favorite == other.favorite && archived == other.archived && attachments == other.attachments && stickers==other.stickers && templatePresentation==other.templatePresentation && checklistRows==other.checklistRows && inlineVisuals==other.inlineVisuals && coverVisual==other.coverVisual && paperVisual==other.paperVisual && kind == other.kind &&
         richVersion==other.richVersion && richRuns==other.richRuns &&
         legacyTextSource.map({Array($0.utf16)})==other.legacyTextSource.map({Array($0.utf16)})
     }
@@ -687,7 +746,9 @@ struct EditorDraft: Codable, Equatable, Sendable {
             next.insert(contentsOf:prose[index...].map{(nil,$0)},at:firstTask)
         }
         let updated=RichTextCore.reassembleLines(old:body,runs:richRuns,rows:next,typing:typingStyles,preferred:preferredByLine)
+        let oldBody=body,oldRows=checklistRows,ordinary=kind == .checklist && templatePresentation?.layoutAttached != true
         body=updated.0;richRuns=updated.1;richVersion=1
+        if ordinary{checklistRows=PaperChecklistRows.reassembled(old:oldBody,new:body,prior:oldRows,order:next.map{$0.0})}
         selectionLocation=canonicalRangeForIntroSelection(NSRange(location:replacement.newEnd,length:0))?.location ?? min(selectionLocation,body.utf16.count)
         selectionLength=0
     }
@@ -714,7 +775,15 @@ struct EditorDraft: Codable, Equatable, Sendable {
         let source = lines[index] as NSString
         let range=match.checkboxRange
         lines[index] = source.replacingCharacters(in: range, with: source.substring(with: range) == " " ? "x" : " ")
+        let structured=templatePresentation,oldBody=body,oldRows=checklistRows
+        let offset=lines.prefix(index).reduce(0){$0+$1.utf16.count+1}
         body = lines.joined(separator: "\n")
+        if kind == .checklist,structured?.layoutAttached != true{
+            checklistRows=PaperChecklistRows.replacing(old:oldBody,new:body,prior:oldRows,range:NSRange(location:offset+range.location,length:range.length),inserted:range.length)
+        }
+        // This explicit checkbox action changes only one literal marker and
+        // preserves every stable document field. No unrelated edit is inferred.
+        if let structured,structured.layoutAttached,structured.isValid(body:body){templatePresentation=structured}
     }
     mutating func editTask(_ index:Int,text:String,replacing explicitRange:NSRange?=nil) {
         guard let target=taskTextRange(id:index) else{return}
@@ -756,7 +825,9 @@ struct EditorDraft: Codable, Equatable, Sendable {
         let mapped=selectionAfterLineOrder(order,oldLines:lines)
         let rows=order.map{(Optional($0),lines[$0])}
         let next=RichTextCore.reassembleLines(old:body,runs:richRuns,rows:rows)
+        let oldBody=body,oldRows=checklistRows,ordinary=kind == .checklist && templatePresentation?.layoutAttached != true
         body=next.0;richRuns=next.1
+        if ordinary{checklistRows=PaperChecklistRows.reassembled(old:oldBody,new:body,prior:oldRows,order:order.map(Optional.some))}
         let safe=RichTextCore.clamped(mapped,in:body);selectionLocation=safe.location;selectionLength=safe.length
     }
     mutating func moveTask(_ from:Int,_ to:Int) {
@@ -769,7 +840,9 @@ struct EditorDraft: Codable, Equatable, Sendable {
         for (i,slot) in slots.enumerated(){order[slot]=taskOrder[i]}
         let mapped=selectionAfterLineOrder(order,oldLines:lines)
         if let next=RichTextCore.reorderingLines(in:body,runs:richRuns,order:order){
+            let oldBody=body,oldRows=checklistRows,ordinary=kind == .checklist && templatePresentation?.layoutAttached != true
             body=next.0;richRuns=next.1
+            if ordinary{checklistRows=PaperChecklistRows.reassembled(old:oldBody,new:body,prior:oldRows,order:order.map(Optional.some))}
             let safe=RichTextCore.clamped(mapped,in:body);selectionLocation=safe.location;selectionLength=safe.length
         }
     }
@@ -853,15 +926,15 @@ struct EditorHistory {
 }
 
 /// Highest understood editor and media checkpoint schemas, not forced writer versions.
-let draftReadSchemaVersion=9
-let mediaCheckpointReadSchemaVersion=9
+let draftReadSchemaVersion=11
+let mediaCheckpointReadSchemaVersion=11
 struct EditorDraftStore: Sendable {
     let url: URL
     private struct Document: Codable { let version: Int; let draft: EditorDraft }
     private func decode(_ bytes:Data) throws -> EditorDraft {
         try validateStrictPrivateJSON(bytes)
-        let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), (document.version>=9 || !document.draft.hasStickerMetadata), document.draft.validStructure else { throw NotesError.invalidDocument }
+        let document = try PaperVisualEnvelope.decode(Document.self,from:bytes,minimumVersion:10)
+        guard (1...draftReadSchemaVersion).contains(document.version), (document.version>=5 || !document.draft.hasPaperCoverMetadata), (document.version>=6 || !document.draft.hasBatchBCoverMetadata), (document.version>=7 || !document.draft.hasBatchCMetadata), (document.version>=8 || !document.draft.hasBatchDMetadata), (document.version>=9 || !document.draft.hasStickerMetadata),(document.version>=10 || !document.draft.hasTemplateMetadata),((document.version==11)==document.draft.hasChecklistIdentity), document.draft.validStructure else { throw NotesError.invalidDocument }
         return document.draft
     }
     func read() throws -> EditorDraft? {
@@ -876,10 +949,10 @@ struct EditorDraftStore: Sendable {
         try NotesPersistence.transaction {
         guard draft.validStructure else { throw NotesError.invalidMetadata }
         guard try read() == expected else { throw NotesError.changedOnDisk }
-        let version=draft.hasStickerMetadata ? 9 : (draft.hasBatchDMetadata ? 8 : (draft.hasBatchCMetadata ? 7 : (draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4))))
-        let bytes = try JSONEncoder().encode(Document(version: version, draft: draft))
+        let version=draft.hasChecklistIdentity ? 11 : draft.hasTemplateMetadata ? 10 : draft.hasStickerMetadata ? 9 : (draft.hasBatchDMetadata ? 8 : (draft.hasBatchCMetadata ? 7 : (draft.hasBatchBCoverMetadata ? 6 : (draft.hasPaperCoverMetadata ? 5 : 4))))
+        let bytes = try PaperVisualEnvelope.encode(Document(version: version, draft: draft))
         try validateStrictPrivateJSON(bytes)
-        let verified=try JSONDecoder().decode(Document.self,from:bytes)
+        let verified=try PaperVisualEnvelope.decode(Document.self,from:bytes,minimumVersion:10)
         guard verified.version==version,verified.draft.validStructure,verified.draft==draft else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
@@ -928,6 +1001,8 @@ struct EditorMediaCheckpoint: Codable, Equatable, Identifiable, Sendable {
     var hasBatchBCoverMetadata:Bool {draft.hasBatchBCoverMetadata || previousSavedDraft?.hasBatchBCoverMetadata==true}
     var hasBatchCMetadata:Bool {draft.hasBatchCMetadata || previousSavedDraft?.hasBatchCMetadata==true}
     var hasBatchDMetadata:Bool {draft.hasBatchDMetadata || previousSavedDraft?.hasBatchDMetadata==true}
+    var hasTemplateMetadata:Bool {draft.hasTemplateMetadata || previousSavedDraft?.hasTemplateMetadata==true}
+    var hasChecklistIdentity:Bool{draft.hasChecklistIdentity || previousSavedDraft?.hasChecklistIdentity==true}
     var hasStickerMetadata:Bool {draft.hasStickerMetadata || previousSavedDraft?.hasStickerMetadata==true}
 }
 
@@ -936,8 +1011,8 @@ struct EditorMediaCheckpointStore: Sendable {
     private struct Document:Codable {let version:Int;let checkpoint:EditorMediaCheckpoint}
     private func decode(_ bytes:Data)throws->EditorMediaCheckpoint {
         try validateStrictPrivateJSON(bytes)
-        let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),(document.version>=8 || !document.checkpoint.hasStickerMetadata),((document.version==9)==document.checkpoint.hasPreviousSavedFingerprint),document.checkpoint.isValid else{throw NotesError.invalidDocument}
+        let document=try PaperVisualEnvelope.decode(Document.self,from:bytes,minimumVersion:10)
+        guard (1...mediaCheckpointReadSchemaVersion).contains(document.version), (document.version>=4 || !document.checkpoint.hasPaperCoverMetadata), (document.version>=5 || !document.checkpoint.hasBatchBCoverMetadata), (document.version>=6 || !document.checkpoint.hasBatchCMetadata), (document.version>=7 || !document.checkpoint.hasBatchDMetadata),(document.version>=8 || !document.checkpoint.hasStickerMetadata),(document.version>=10 || !document.checkpoint.hasTemplateMetadata),((document.version==11)==document.checkpoint.hasChecklistIdentity),(document.version>=10 || ((document.version==9)==document.checkpoint.hasPreviousSavedFingerprint)),document.checkpoint.isValid else{throw NotesError.invalidDocument}
         return document.checkpoint
     }
     func read()throws->EditorMediaCheckpoint? {
@@ -952,8 +1027,8 @@ struct EditorMediaCheckpointStore: Sendable {
         try NotesPersistence.transaction {
         guard checkpoint.isValid else{throw NotesError.invalidMetadata}
         guard try read()==expected else{throw NotesError.changedOnDisk}
-        let version=checkpoint.hasPreviousSavedFingerprint ? 9 : (checkpoint.hasStickerMetadata ? 8 : (checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3)))))
-        let bytes=try JSONEncoder().encode(Document(version:version,checkpoint:checkpoint))
+        let version=checkpoint.hasChecklistIdentity ? 11 : checkpoint.hasTemplateMetadata ? 10 : checkpoint.hasPreviousSavedFingerprint ? 9 : (checkpoint.hasStickerMetadata ? 8 : (checkpoint.hasBatchDMetadata ? 7 : (checkpoint.hasBatchCMetadata ? 6 : (checkpoint.hasBatchBCoverMetadata ? 5 : (checkpoint.hasPaperCoverMetadata ? 4 : 3)))))
+        let bytes=try PaperVisualEnvelope.encode(Document(version:version,checkpoint:checkpoint))
         guard try decode(bytes)==checkpoint else{throw NotesError.invalidDocument}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         #if os(iOS)
@@ -1148,5 +1223,74 @@ func verifyPaperDraftDeskAction(_ action:PaperDraftDeskAction,expected:PaperDraf
             guard current.mediaMatchesCommitted,let note=current.mediaNote else{throw NotesError.changedOnDisk}
             return .committed(note.id)
         }
+    }
+}
+
+// These functional entry points transact on EditorDraft, hence the editor's
+// existing history, checkpoint, Save/Reopen and single-step undo all see the
+// same complete mutation. Extra attachments are never consumed implicitly.
+extension EditorDraft{
+    func acceptsVisualAnchor(_ kind:String,_ id:String?)->Bool{
+        if kind=="end"{return id==nil}
+        guard let id,let p=templatePresentation,p.layoutAttached else{return false}
+        return kind=="group" ? p.groups.contains{$0.id==id} : kind=="field" && p.groups.contains{$0.fields.contains{$0.id==id}}
+    }
+    @discardableResult mutating func insertVisual(_ visual:PaperVisual,at kind:String="end",id:String?=nil)->Bool{
+        let current=inlineVisuals ?? [];guard current.count<64,acceptsVisualAnchor(kind,id) else{return false}
+        inlineVisuals=current+[PaperInlineVisual(anchorKind:kind,anchorId:id,visual:visual)];return true
+    }
+    @discardableResult mutating func removeVisual(_ id:String)->Bool{
+        guard var items=inlineVisuals,let i=items.firstIndex(where:{$0.id==id}) else{return false}
+        items.remove(at:i);inlineVisuals=items.isEmpty ? nil:items;return true
+    }
+    @discardableResult mutating func changeVisual(_ expected:PaperInlineVisual,to visual:PaperVisual,anchorKind:String,anchorID:String?)->Bool{
+        guard var items=inlineVisuals,let i=items.firstIndex(of:expected) else{return false}
+        // Keep a detached/orphaned original if editing only its label/content.
+        guard (expected.anchorKind==anchorKind && expected.anchorId==anchorID) || acceptsVisualAnchor(anchorKind,anchorID) else{return false}
+        let next=PaperInlineVisual(id:expected.id,anchorKind:anchorKind,anchorId:anchorID,visual:visual)
+        guard next != expected else{return false};items[i]=next;inlineVisuals=items;return true
+    }
+    @discardableResult mutating func moveVisual(_ id:String,by delta:Int)->Bool{
+        guard var items=inlineVisuals,let i=items.firstIndex(where:{$0.id==id}),(-1...1).contains(delta),delta != 0 else{return false}
+        let g=items[i]
+        let peers=items.indices.filter{items[$0].anchorKind==g.anchorKind && items[$0].anchorId==g.anchorId}
+        guard let old=peers.firstIndex(of:i),peers.indices.contains(old+delta) else{return false}
+        items.swapAt(i,peers[old+delta]);inlineVisuals=items;return true
+    }
+}
+func paperVisuals(at kind:String,id:String?,items:[PaperInlineVisual]?,model:PaperTemplatePresentation?)->[PaperInlineVisual]{
+    (items ?? []).filter{p in
+        let available:Bool
+        if let model,model.layoutAttached{
+            available=p.anchorKind=="group" ? model.groups.contains{$0.id==p.anchorId} : p.anchorKind=="field" && model.groups.contains{$0.fields.contains{$0.id==p.anchorId}}
+        }else{available=false}
+        return available ? (p.anchorKind==kind && p.anchorId==id) : kind=="end"
+    }
+}
+
+extension EditorDraft{
+    @discardableResult mutating func addPaperBook(expected:PaperTemplatePresentation)->Bool{
+        guard var m=templatePresentation,m==expected,m.templateId=="paper-reading-log",m.layoutAttached,m.groups.count<128,
+              let definition=PaperDocumentTemplates.resolve(m),let shape=definition.groups.last else{return false}
+        let id=UUID().uuidString.lowercased()
+        let fields=shape.fields.map{PaperTemplateField(id:UUID().uuidString.lowercased(),key:$0.key,kind:$0.kind,lineCount:1)}
+        guard !fields.isEmpty else{return false}
+        m.groups.append(PaperTemplateGroup(id:id,key:"entry-"+id,kind:shape.kind,fields:fields))
+        let n=body.utf16.count,value=body+String(repeating:"\n",count:fields.count)
+        guard m.isValid(body:value) else{return false}
+        replaceText(value,replacing:NSRange(location:n,length:0));templatePresentation=m
+        selectionLocation=n+1;selectionLength=0;return true
+    }
+    @discardableResult mutating func removePaperBook(id:String,expected:PaperTemplatePresentation)->Bool{
+        guard var m=templatePresentation,m==expected,m.templateId=="paper-reading-log",m.layoutAttached,m.groups.count>1,
+              let idx=m.groups.firstIndex(where:{$0.id==id}),let ranges=m.fieldRanges(body:body),
+              let first=m.groups[idx].fields.first.flatMap({ranges[$0.id]}),let last=m.groups[idx].fields.last.flatMap({ranges[$0.id]})
+        else{return false}
+        let ns=body as NSString;var start=first.location,end=NSMaxRange(last)
+        if end<ns.length{end+=1}else if start>0{start-=1}
+        let range=NSRange(location:start,length:end-start),value=ns.replacingCharacters(in:range,with:"")
+        m.groups.remove(at:idx);m.ratings.removeValue(forKey:id)
+        guard m.isValid(body:value) else{return false}
+        replaceText(value,replacing:range);templatePresentation=m;return true
     }
 }

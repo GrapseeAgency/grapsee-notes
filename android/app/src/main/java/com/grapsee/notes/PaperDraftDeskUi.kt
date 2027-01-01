@@ -112,6 +112,7 @@ private data class DraftDeskMetricReceipt(val draft:Draft,val metrics:DraftDeskM
             Spacer(Modifier.height(7.dp))
             PaperText("Widget desk",p,29f,true,maxLines=3)
             PaperText("Tap a widget to open it. Use the action beneath for a quick update.",p,14f,color=p.secondary,maxLines=5)
+            PaperStationeryDesk(m,p,owner,::primaryAction,enabled,metrics?.words)
             if(ready!=null&&ready.snapshot.choices.size>1){
                 PaperText("Choose a recovery copy",p,17f,true)
                 ready.snapshot.choices.forEach{candidate->

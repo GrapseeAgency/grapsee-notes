@@ -21,6 +21,8 @@ struct ActiveEditorRecovery:Codable,Equatable,Sendable {
         self.sessionID=sessionID;self.sequence=sequence;self.draft=draft
         self.explicitBase=explicitBase;self.explicitBaseSHA256=explicitBaseSHA256;self.mediaBaseID=mediaBaseID;self.mediaBaseSHA256=mediaBaseSHA256
     }
+    var hasTemplateMetadata:Bool{draft.hasTemplateMetadata || explicitBase?.hasTemplateMetadata==true}
+    var hasChecklistIdentity:Bool{draft.hasChecklistIdentity || explicitBase?.hasChecklistIdentity==true}
     var valid:Bool {
         sequence>0 && draft.validStructure && (explicitBase?.validStructure ?? true) &&
             (explicitBaseSHA256.map{hash in explicitBase != nil && hash.utf8.count==64 && hash.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil} ?? true) &&
@@ -51,8 +53,8 @@ struct ActiveEditorRecoveryStore:Sendable {
     private struct Document:Codable{let version:Int;let recovery:ActiveEditorRecovery}
     private func decode(_ bytes:Data)throws->ActiveEditorRecovery {
         try validateStrictPrivateJSON(bytes)
-        let document=try JSONDecoder().decode(Document.self,from:bytes)
-        guard document.version==1,document.recovery.valid else{throw ActiveEditorRecoveryError.invalidRecord}
+        let document=try PaperVisualEnvelope.decode(Document.self,from:bytes,minimumVersion:2)
+        guard document.version==(document.recovery.hasChecklistIdentity ? 3 : document.recovery.hasTemplateMetadata ? 2 : 1),document.recovery.valid else{throw ActiveEditorRecoveryError.invalidRecord}
         return document.recovery
     }
     private func observeLocked()throws->ActiveEditorRecoveryObservation?{
@@ -124,7 +126,7 @@ struct ActiveEditorRecoveryStore:Sendable {
     private func replaceLocked(_ next:ActiveEditorRecovery)throws {
         guard next.valid else{throw ActiveEditorRecoveryError.invalidRecord}
         try preflight(next)
-        let data=try JSONEncoder().encode(Document(version:1,recovery:next))
+        let data=try PaperVisualEnvelope.encode(Document(version:next.hasChecklistIdentity ? 3 : next.hasTemplateMetadata ? 2 : 1,recovery:next))
         guard data.count<=maximumBytes else{throw ActiveEditorRecoveryError.limit}
         guard try decode(data)==next else{throw ActiveEditorRecoveryError.invalidRecord}
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
