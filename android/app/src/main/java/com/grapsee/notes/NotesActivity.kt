@@ -2896,8 +2896,9 @@ private fun NotesScreen(m: NotesModel,drawing:NotesDrawingSession?,onPickAttachm
         // of the same document starts a new UI session, while a Save update
         // on the same live engine retains its active workspace and viewport.
         key(drawing.engine,drawing.engine.document.id){
-            DrawingStudioScreen(engine=drawing.engine,dark=dark,onBack=m::closeDrawing,
-                onSave=m::saveDrawing,saveStatus=if(drawing.original==null)"Draft"else "Saved",baseline=drawing.baseline)
+            val studio = @Composable { DrawingStudioScreen(engine=drawing.engine,dark=dark,onBack=m::closeDrawing,
+                onSave=m::saveDrawing,saveStatus=if(drawing.original==null)"Draft"else "Saved",baseline=drawing.baseline) }
+            if(paperPalette!=null) PaperPopupTheme(paperPalette,studio) else studio()
         }
     }else{
     // Read current model state at the actual Back/Cancel event. A just-edited

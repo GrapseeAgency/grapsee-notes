@@ -28,11 +28,12 @@ internal enum class StudioGlyph {
 }
 
 @Composable internal fun StudioGlyphView(glyph: StudioGlyph, tint: Color, modifier: Modifier=Modifier,ornament:Boolean=false) {
+    val paper = LocalGrapseePaper.current
     Canvas(modifier) {
         scale(size.width/48f,size.height/48f,pivot=Offset.Zero) {
             val s=Stroke(if(ornament)2.7f else 3f,cap=StrokeCap.Round,join=StrokeJoin.Round)
-            val gold=if(ornament) Color(0xffc79b51) else tint
-            val deep=if(ornament) Color(0xff85662e) else tint
+            val gold=if(ornament && !paper) Color(0xffc79b51) else tint
+            val deep=if(ornament && !paper) Color(0xff85662e) else tint
             fun p(vararg xy:Pair<Float,Float>,close:Boolean=false,filled:Boolean=false) {
                 val path=Path().apply {
                     xy.firstOrNull()?.let{moveTo(it.first,it.second)}
@@ -121,7 +122,7 @@ internal enum class StudioGlyph {
                     if(i==0)path.moveTo(x,y)else path.lineTo(x,y)
                 };path.close();drawPath(path,tint,style=s);circle(24f,24f,8f)}
                 StudioGlyph.Leaf -> {val path=Path().apply{moveTo(5f,42f);cubicTo(9f,15f,25f,5f,44f,3f);cubicTo(40f,24f,32f,39f,5f,42f);close()}
-                    drawPath(path,Brush.linearGradient(listOf(tint,Color(0xff83933e),Color(0xff394412)),start=Offset(7f,34f),end=Offset(38f,9f)))
+                    drawPath(path,Brush.linearGradient(if(paper) listOf(tint,tint.copy(alpha=.5f)) else listOf(tint,Color(0xff83933e),Color(0xff394412)),start=Offset(7f,34f),end=Offset(38f,9f)))
                     drawPath(path,tint.copy(alpha=.85f),style=Stroke(1.8f));l(5f,44f,38f,9f);l(13f,35f,12f,23f);l(20f,28f,34f,25f);l(21f,27f,22f,15f);l(29f,18f,38f,17f)}
                 StudioGlyph.Texture -> {for(i in 0..130){val x=((i*73+11)%43+3).toFloat();val y=((i*37+7)%41+4).toFloat();if((x-24)*(x-24)+(y-24)*(y-24)<410f)drawCircle(tint.copy(alpha=.38f+(i%5)*.12f),.65f+(i%3)*.3f,Offset(x,y))}}
                 StudioGlyph.Vector -> {val path=Path().apply { moveTo(6f,39f); cubicTo(6f,16f,23f,6f,31f,25f); cubicTo(38f,36f,40f,15f,43f,8f) };drawPath(path,tint,style=s);rect(3f,36f,7f,7f,1f);rect(20f,12f,7f,7f,1f);rect(39f,4f,7f,7f,1f)}

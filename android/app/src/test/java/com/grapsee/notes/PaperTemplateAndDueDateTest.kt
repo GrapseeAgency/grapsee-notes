@@ -14,6 +14,22 @@ class PaperTemplateAndDueDateTest {
     private val prior=NoteTemplate("old-template","Prior template","Original body","Original title","Actual old body",false)
     private val builtIns get()=listOf(prior)+paperAdditionalTemplates
 
+    @Test fun templateArtworkPersistsAndRespectsExplicitCoverChoices(){
+        val blank = Draft(null,"","")
+        val expected = mapOf("paper-weekly-planner" to 5, "paper-meeting-notes" to 6, "paper-habit-tracker" to 8)
+        for (template in paperAdditionalTemplates) {
+            val applied = checkNotNull(applyNoteTemplate(blank,template))
+            assertEquals(expected[template.id],applied.paperCoverIndex)
+            val book = Notebook(dir.resolve(template.id+".json"))
+            book.commitDraft(book.snapshot(),applied)
+            assertEquals(expected[template.id],book.snapshot().notes.single().paperCoverIndex)
+            val hidden = checkNotNull(applyNoteTemplate(blank.withoutCover()!!,template))
+            assertEquals(true,hidden.hideCover)
+            assertNull(hidden.paperCoverIndex)
+            assertEquals(9,applyNoteTemplate(blank.withPaperCover(9)!!,template)?.paperCoverIndex)
+        }
+    }
+
     @Test fun sixRealEditableTemplateDefinitionsApplyThroughActualEditor(){
         assertEquals(listOf("paper-weekly-planner","paper-meeting-notes","paper-daily-journal","paper-habit-tracker","paper-reading-log","paper-project-brief"),paperAdditionalTemplates.map{it.id})
         assertTrue(paperAdditionalTemplates.all(::validNoteTemplate))

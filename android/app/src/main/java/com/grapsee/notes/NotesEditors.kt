@@ -588,6 +588,13 @@ internal fun writerMarkCoverage(runs:List<RichRun>,start:Int,end:Int,key:String)
 
 private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val field:String,val selection:TextRange)
 
+// Keep section bodies in separate Compose methods. Inlining the entire editor
+// into one BoxWithConstraints lambda produced invalid DEX register types on ART.
+// This boundary adds no layout node, so Column weights and scrolling are unchanged.
+@Composable private fun EditorSection(content: @Composable () -> Unit) {
+    content()
+}
+
 @Composable internal fun ReferenceNotesEditor(m:NotesModel,d:Draft,onCancel:()->Unit,onDelete:()->Unit,onPickAttachment:(Boolean)->Unit,onScan:()->Unit,onVoice:()->Unit,onOpenAttachment:(NoteAttachment)->Unit,onPickCover:()->Unit){
     val dark=notesDarkTheme()
     val paper=LocalGrapseePaper.current
@@ -1046,251 +1053,265 @@ private class PaperStickerPickerUi(val request:PaperStickerInsertRequest,val fie
             val room=maxHeight
             val compactPaperEditor=paper&&paperEditorCompactLayout(maxWidth,LocalDensity.current.fontScale)
             Column(Modifier.fillMaxSize()){
-                if(paper){
-                    val operation=m.lastMutation?.operation
-                    val saving=m.saveRequested||(m.busy&&operation in setOf("create-note","save-note","save-draft"))
-                    val leaving=m.busy&&operation in setOf("discard-draft","delete-note")
-                    Spacer(Modifier.height(if(compactPaperEditor)7.dp else 13.dp))
-                    PaperEditorHeader(paperPalette,saving,!saving&&!leaving,m.canUndo&&!m.saveRequested,m.canRedo&&!m.saveRequested,
-                        onBack={departEditor();onCancel()},onUndo={undoOrRedo(false)},onRedo={undoOrRedo(true)},
-                        onMore={closePalette();dismissIme();dialog="more"},onSave={requestSave()},title=if(paperChecklist)"Checklist"else if(d.original!=null)"Edit note"else"New note")
-                    PaperEditorFolderRow(paperPalette,m.folders.firstOrNull{it.id==d.folderId}?.name?:"All notes",
-                        d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
-                        onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"},
-                        trailingOverride=if(paperChecklist) "Due date" to {dialog="checklist-date"} else if(paperPopulated) "Reminder" to {closePalette();restore=null;dismissIme();dialog="paper-reminder"} else null,
-                        dueAt=d.checklistDueAt)
-                }else {
-                Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    EditorCircle(s,ExpandedGlyph.Back,"Back","editor-back",!m.busy&&!m.saveRequested,action={departEditor();onCancel()})
-                    if(!d.checklist)EditorArt(s,"leaf",Modifier.size(24.dp))else EditorIcon(s,ExpandedGlyph.Check,Modifier.size(21.dp),s.gold)
-                    EditorText(s,if(d.checklist)"Checklist" else "Grapsee Notes",32,Modifier.weight(1f),bold=true)
-                    val operation=m.lastMutation?.operation
-                    val saving=m.saveRequested||(m.busy&&operation in setOf("create-note","save-note","save-draft"))
-                    val leaving=m.busy&&operation in setOf("discard-draft","delete-note")
-                    // An unrelated media/checkpoint operation may finish
-                    // while the user taps Save. Accept that tap and serialize
-                    // after IO, rather than leaving a dead-looking button.
-                    EditorSave(s,!saving&&!leaving,saving,m.busy||m.saveRequested,m.isRecordingVoice,{requestSave()})
-                    EditorCircle(s,ExpandedGlyph.Dots,"More","editor-more",!m.busy&&!m.saveRequested){closePalette();dismissIme();dialog="more"}
-                }
-                }
-                // The three requested actions are real, directly visible on
-                // ordinary Note AND Checklist entry; no menu, swipe or search.
-                // When a physical keyboard consumes almost all height, keep
-                // writing usable and let the normal dock return on dismissal.
-                if(!paper&&!hasPalette&&(!ime||room>=280.dp)){
-                    EditorPersonalizationDock(s,hasCover=d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,hasTheme=d.themeIndex!=null||d.paperColor!=null||d.penColor!=null,compactIme=ime,enabled=!m.busy&&!m.saveRequested,recording=m.isRecordingVoice){target->
-                        closePalette();dismissIme();dialog=target
+                EditorSection { // Navigation and personalization
+                    if(paper){
+                        val operation=m.lastMutation?.operation
+                        val saving=m.saveRequested||(m.busy&&operation in setOf("create-note","save-note","save-draft"))
+                        val leaving=m.busy&&operation in setOf("discard-draft","delete-note")
+                        Spacer(Modifier.height(if(compactPaperEditor)7.dp else 13.dp))
+                        PaperEditorHeader(paperPalette,saving,!saving&&!leaving,m.canUndo&&!m.saveRequested,m.canRedo&&!m.saveRequested,
+                            onBack={departEditor();onCancel()},onUndo={undoOrRedo(false)},onRedo={undoOrRedo(true)},
+                            onMore={closePalette();dismissIme();dialog="more"},onSave={requestSave()},title=if(paperChecklist)"Checklist"else if(d.original!=null)"Edit note"else"New note")
+                        PaperEditorFolderRow(paperPalette,m.folders.firstOrNull{it.id==d.folderId}?.name?:"All notes",
+                            d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,enabled=!m.busy&&!m.saveRequested,
+                            onFolder={closePalette();dismissIme();dialog="folder"},onCover={closePalette();dismissIme();dialog="art"},
+                            trailingOverride=if(paperChecklist) "Due date" to {dialog="checklist-date"} else if(paperPopulated) "Reminder" to {closePalette();restore=null;dismissIme();dialog="paper-reminder"} else null,
+                            dueAt=d.checklistDueAt)
+                    }else {
+                    Row(Modifier.fillMaxWidth().heightIn(min=54.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        EditorCircle(s,ExpandedGlyph.Back,"Back","editor-back",!m.busy&&!m.saveRequested,action={departEditor();onCancel()})
+                        if(!d.checklist)EditorArt(s,"leaf",Modifier.size(24.dp))else EditorIcon(s,ExpandedGlyph.Check,Modifier.size(21.dp),s.gold)
+                        EditorText(s,if(d.checklist)"Checklist" else "Grapsee Notes",32,Modifier.weight(1f),bold=true)
+                        val operation=m.lastMutation?.operation
+                        val saving=m.saveRequested||(m.busy&&operation in setOf("create-note","save-note","save-draft"))
+                        val leaving=m.busy&&operation in setOf("discard-draft","delete-note")
+                        // An unrelated media/checkpoint operation may finish
+                        // while the user taps Save. Accept that tap and serialize
+                        // after IO, rather than leaving a dead-looking button.
+                        EditorSave(s,!saving&&!leaving,saving,m.busy||m.saveRequested,m.isRecordingVoice,{requestSave()})
+                        EditorCircle(s,ExpandedGlyph.Dots,"More","editor-more",!m.busy&&!m.saveRequested){closePalette();dismissIme();dialog="more"}
+                    }
+                    }
+                    // The three requested actions are real, directly visible on
+                    // ordinary Note AND Checklist entry; no menu, swipe or search.
+                    // When a physical keyboard consumes almost all height, keep
+                    // writing usable and let the normal dock return on dismissal.
+                    if(!paper&&!hasPalette&&(!ime||room>=280.dp)){
+                        EditorPersonalizationDock(s,hasCover=d.artIndex!=null||d.paperCoverIndex!=null||d.customCover!=null,hasTheme=d.themeIndex!=null||d.paperColor!=null||d.penColor!=null,compactIme=ime,enabled=!m.busy&&!m.saveRequested,recording=m.isRecordingVoice){target->
+                            closePalette();dismissIme();dialog=target
+                        }
                     }
                 }
-                if(!m.emptySavePrompt)m.error?.let{message->
-                    val blank=message==noteSaveEmptyMessage
-                    Column(Modifier.fillMaxWidth().padding(bottom=8.dp).clip(RoundedCornerShape(14.dp)).background(s.panel)
-                        .border(1.5.dp,s.gold,RoundedCornerShape(14.dp)).padding(horizontal=10.dp,vertical=8.dp)
-                        .testTag("editor-save-status").semantics{liveRegion=LiveRegionMode.Assertive},verticalArrangement=Arrangement.spacedBy(6.dp)){
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                            EditorIcon(s,if(blank)ExpandedGlyph.Pencil else ExpandedGlyph.Callout,Modifier.size(24.dp),s.gold)
-                            Column(Modifier.weight(1f)){
-                                Text(if(blank)"Nothing to save yet" else "Note needs attention",color=s.ink,fontWeight=FontWeight.Bold,fontSize=15.sp)
-                                Text(message,Modifier.testTag("editor-save-message"),color=s.ink,fontSize=14.sp,lineHeight=20.sp)
-                            }
-                            if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy){EditorMiniIcon(EditorMiniGlyph.Reload,s.gold,Modifier.size(17.dp));Spacer(Modifier.width(4.dp));Text("Reload",color=s.gold)}
-                            else Box(Modifier.size(48.dp).testTag("editor-save-dismiss").clickable(enabled=!m.busy,role=Role.Button,onClick=m::dismissEditorError)
-                                .semantics{contentDescription="Dismiss note message"},contentAlignment=Alignment.Center){EditorMiniIcon(EditorMiniGlyph.Close,s.gold,Modifier.size(22.dp))}
-                        }
-                        if(blank){
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
-                                Button(onClick={restoreTarget("editor-title",TextRange(d.title.length),showIme=true)},enabled=!m.busy,
-                                    modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-save-write"),
-                                    colors=ButtonDefaults.buttonColors(containerColor=s.gold,contentColor=readableNoteInk(s.gold)),shape=RoundedCornerShape(10.dp)){
-                                    EditorIcon(s,ExpandedGlyph.Pencil,Modifier.size(17.dp),readableNoteInk(s.gold))
-                                    Spacer(Modifier.width(5.dp));Text("Add a title",fontWeight=FontWeight.SemiBold)
+                EditorSection { // Save feedback
+                    if(!m.emptySavePrompt)m.error?.let{message->
+                        val blank=message==noteSaveEmptyMessage
+                        Column(Modifier.fillMaxWidth().padding(bottom=8.dp).clip(RoundedCornerShape(14.dp)).background(s.panel)
+                            .border(1.5.dp,s.gold,RoundedCornerShape(14.dp)).padding(horizontal=10.dp,vertical=8.dp)
+                            .testTag("editor-save-status").semantics{liveRegion=LiveRegionMode.Assertive},verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Top,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                                EditorIcon(s,if(blank)ExpandedGlyph.Pencil else ExpandedGlyph.Callout,Modifier.size(24.dp),s.gold)
+                                Column(Modifier.weight(1f)){
+                                    Text(if(blank)"Nothing to save yet" else "Note needs attention",color=s.ink,fontWeight=FontWeight.Bold,fontSize=15.sp)
+                                    Text(message,Modifier.testTag("editor-save-message"),color=s.ink,fontSize=14.sp,lineHeight=20.sp)
                                 }
-                                TextButton(onClick={requestSave(asDraft=true)},enabled=!m.busy&&!m.saveRequested,
-                                    modifier=Modifier.heightIn(min=48.dp).testTag("editor-save-keep-draft")){
-                                    EditorIcon(s,ExpandedGlyph.Note,Modifier.size(17.dp),s.gold);Spacer(Modifier.width(5.dp));Text("Save Draft",color=s.gold)
-                                }
+                                if(!m.readable)TextButton(onClick=m::reload,enabled=!m.busy){EditorMiniIcon(EditorMiniGlyph.Reload,s.gold,Modifier.size(17.dp));Spacer(Modifier.width(4.dp));Text("Reload",color=s.gold)}
+                                else Box(Modifier.size(48.dp).testTag("editor-save-dismiss").clickable(enabled=!m.busy,role=Role.Button,onClick=m::dismissEditorError)
+                                    .semantics{contentDescription="Dismiss note message"},contentAlignment=Alignment.Center){EditorMiniIcon(EditorMiniGlyph.Close,s.gold,Modifier.size(22.dp))}
                             }
-                            TextButton(onClick={closePalette();dismissIme();dialog="art"},enabled=!m.busy,
-                                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("editor-save-add-cover")){
-                                EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold)
-                                Spacer(Modifier.width(7.dp));Text("Choose your own cover",color=s.gold)
+                            if(blank){
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Button(onClick={restoreTarget("editor-title",TextRange(d.title.length),showIme=true)},enabled=!m.busy,
+                                        modifier=Modifier.weight(1f).heightIn(min=48.dp).testTag("editor-save-write"),
+                                        colors=ButtonDefaults.buttonColors(containerColor=s.gold,contentColor=readableNoteInk(s.gold)),shape=RoundedCornerShape(10.dp)){
+                                        EditorIcon(s,ExpandedGlyph.Pencil,Modifier.size(17.dp),readableNoteInk(s.gold))
+                                        Spacer(Modifier.width(5.dp));Text("Add a title",fontWeight=FontWeight.SemiBold)
+                                    }
+                                    TextButton(onClick={requestSave(asDraft=true)},enabled=!m.busy&&!m.saveRequested,
+                                        modifier=Modifier.heightIn(min=48.dp).testTag("editor-save-keep-draft")){
+                                        EditorIcon(s,ExpandedGlyph.Note,Modifier.size(17.dp),s.gold);Spacer(Modifier.width(5.dp));Text("Save Draft",color=s.gold)
+                                    }
+                                }
+                                TextButton(onClick={closePalette();dismissIme();dialog="art"},enabled=!m.busy,
+                                    modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("editor-save-add-cover")){
+                                    EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold)
+                                    Spacer(Modifier.width(7.dp));Text("Choose your own cover",color=s.gold)
+                                }
                             }
                         }
                     }
                 }
                 Column(Modifier.fillMaxWidth().weight(1f).testTag("editor-writing-viewport").verticalScroll(editorWritingScroll).padding(horizontal=if(paper)16.dp else s.d(18))){
-                    Spacer(Modifier.height(if(ime)7.dp else if(compactPaperEditor)6.dp else if(paper)11.dp else s.d(35)))
-                    // The actual chosen cover is visible and directly editable
-                    // on that note. Automatic untouched notes remain exactly
-                    // the approved screen; native keyboard never loses writing
-                    // space to decorative artwork.
-                    if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)&&!paperPopulated&&!paperChecklist){
-                        val coverShape=RoundedCornerShape(14.dp)
-                        Column(Modifier.fillMaxWidth().clip(coverShape).background(s.panel)
-                            .border(1.dp,s.edge,coverShape).testTag("editor-applied-cover")
-                            .clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dialog="art"}
-                            .semantics{contentDescription="Change note cover"}.padding(5.dp)){
-                            val imageModifier=Modifier.fillMaxWidth().height(s.d(204).coerceIn(76.dp,120.dp)).clip(RoundedCornerShape(10.dp))
-                            val actualCustom=d.customCover
-                            if(actualCustom!=null)CustomNoteCoverImage(actualCustom,dark,imageModifier,"Chosen custom note cover",actualTag="editor-applied-cover-custom")
-                            else if(d.paperCoverIndex!=null){val resource=paperCoverResource(d.paperCoverIndex,dark);if(resource!=null)Image(painterResource(resource),"Chosen Paper cover",imageModifier.testTag("editor-applied-cover-paper-${d.paperCoverIndex}"),contentScale=ContentScale.Crop)}
-                            else d.artIndex?.let{index->NoteCoverImage(index,dark,imageModifier,m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title,actualTag="editor-applied-cover-"+index)}
-                            Row(Modifier.fillMaxWidth().heightIn(min=40.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                                EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold);Spacer(Modifier.width(7.dp))
-                                Text("Change cover",color=s.ink,fontWeight=FontWeight.Medium,fontSize=13.sp,modifier=Modifier.weight(1f))
-                                EditorIcon(s,ExpandedGlyph.Arrow,Modifier.size(16.dp),s.gold)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(if(paperChecklist)27f else if(paperPopulated)28f else 29f,true).copy(color=s.pen,lineHeight=37.sp)
-                        else TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.pen,lineHeight=s.t(72)),
-                        hint=if(paper)"Title" else if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=if(paper)paperPalette.muted else s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=if(compactPaperEditor)48.dp else 36.dp),
-                        accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old},
-                        cursorHeightScale=if(paper).78f else 1f)
-                    if(paperPopulated){
-                        PaperText(dateLabel,paperPalette,12.3f,color=paperPalette.secondary)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            m.tags.filter{it.id in d.tags}.forEach{tag->Box(Modifier.heightIn(min=48.dp).clickable(enabled=!m.busy&&!m.saveRequested){dialog="tags"},contentAlignment=Alignment.Center){
-                                Box(Modifier.clip(RoundedCornerShape(9.dp)).background(paperPalette.tint).padding(horizontal=9.dp,vertical=5.dp)){PaperText("#${tag.name}",paperPalette,12.3f,color=paperPalette.action)}
-                            }}
-                            PaperIconButton("Plus","Add tags",paperPalette,Modifier.testTag("editor-tags-chip"),size=16.dp,enabled=!m.busy&&!m.saveRequested){dialog="tags"}
-                        }
-                    }
-                    if(paperChecklist)PaperChecklistProgress(paperPalette,d.body)
-                    if(!paper){
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                        EditorIcon(s,ExpandedGlyph.CalendarCheck,Modifier.size(15.dp),s.muted)
-                        EditorText(s,dateLabel,26,color=s.muted)
-                        Box(Modifier.size(1.dp,14.dp).background(s.edge))
-                        Row(Modifier.heightIn(min=48.dp).testTag("editor-folder").clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dismissIme();dialog="folder"},verticalAlignment=Alignment.CenterVertically){
-                            EditorIcon(s,ExpandedGlyph.Folder,Modifier.size(15.dp),s.muted)
-                            Spacer(Modifier.width(4.dp));EditorText(s,(m.folders.firstOrNull{it.id==d.folderId}?.name?:"Unfiled")+" ⌄",26,color=s.muted)
-                        }
-                        if(d.tags.isNotEmpty())Box(Modifier.testTag("editor-tags-chip").heightIn(min=48.dp).clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dismissIme();dialog="tags"}.padding(4.dp)){
-                            EditorText(s,m.snapshot().tags.firstOrNull{it.id==d.tags.first()}?.name?:"Tags",27,color=s.gold)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Box(Modifier.then(if(d.checklist)Modifier.width(42.dp)else Modifier.weight(1f)).height(1.dp).background(if(d.checklist)s.green else s.gold.copy(alpha=.62f)))
-                        if(!d.checklist){
-                            EditorArt(s,"editor_leaf_divider",Modifier.padding(horizontal=7.dp).size(16.dp))
-                            Box(Modifier.weight(1f).height(1.dp).background(s.gold.copy(alpha=.62f)))
-                        }
-                    }
-                    }
-                    Spacer(Modifier.height(if(ime)8.dp else if(compactPaperEditor)10.dp else if(paperChecklist)15.dp
-                        else if(paperPopulated)paperMixedFormattingSectionGap(LocalDensity.current,d.checklist&&directFormat&&!hasPalette)
-                        else if(paper)22.dp else 14.dp))
-                    if(!d.checklist){
-                        WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(if(paperPopulated)15.3f else 16f).copy(color=s.pen,lineHeight=24.sp)
-                            else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),
-                            hint=if(paper)"Start writing…"else"Start writing your note…",ink=if(paper)paperPalette.muted else s.muted,accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=paperEditorBodyMinimum(room,compactPaperEditor)),
-                            accessibility="Body",onEdit={old,next->
-                                val edit=nativeWriterEdit(old,next)
-                                val result=m.changeRichBody(next.text,edit?.start,edit?.end,next.selection.start,next.selection.end)
-                                when{
-                                    result==null->old
-                                    result.intercepted->TextFieldValue(result.text,TextRange(result.selectionStart,result.selectionEnd))
-                                    else->null
+                    EditorSection { // Cover preview
+                        Spacer(Modifier.height(if(ime)7.dp else if(compactPaperEditor)6.dp else if(paper)11.dp else s.d(35)))
+                        // The actual chosen cover is visible and directly editable
+                        // on that note. Automatic untouched notes remain exactly
+                        // the approved screen; native keyboard never loses writing
+                        // space to decorative artwork.
+                        if(!ime&&(d.customCover!=null||d.artIndex!=null||d.paperCoverIndex!=null)&&d.hideCover!=true){
+                            val coverShape=RoundedCornerShape(14.dp)
+                            Column(Modifier.fillMaxWidth().clip(coverShape).background(s.panel)
+                                .border(1.dp,s.edge,coverShape).testTag("editor-applied-cover")
+                                .clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dialog="art"}
+                                .semantics{contentDescription="Change note cover"}.padding(5.dp)){
+                                val imageModifier=Modifier.fillMaxWidth().height(s.d(204).coerceIn(76.dp,120.dp)).clip(RoundedCornerShape(10.dp))
+                                val actualCustom=d.customCover
+                                if(actualCustom!=null)CustomNoteCoverImage(actualCustom,dark,imageModifier,"Chosen custom note cover",actualTag="editor-applied-cover-custom")
+                                else if(d.paperCoverIndex!=null){val resource=paperCoverResource(d.paperCoverIndex,dark);if(resource!=null)Image(painterResource(resource),"Chosen Paper cover",imageModifier.testTag("editor-applied-cover-paper-${d.paperCoverIndex}"),contentScale=ContentScale.Crop)}
+                                else d.artIndex?.let{index->NoteCoverImage(index,dark,imageModifier,m.noteCatalog?.covers?.firstOrNull{it.index==index}?.title,actualTag="editor-applied-cover-"+index)}
+                                Row(Modifier.fillMaxWidth().heightIn(min=40.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                    EditorIcon(s,ExpandedGlyph.ImageIcon,Modifier.size(19.dp),s.gold);Spacer(Modifier.width(7.dp))
+                                    Text("Change cover",color=s.ink,fontWeight=FontWeight.Medium,fontSize=13.sp,modifier=Modifier.weight(1f))
+                                    EditorIcon(s,ExpandedGlyph.Arrow,Modifier.size(16.dp),s.gold)
                                 }
-                            },active=::rememberSelection,
-                            onTypedSelection={old,v->fieldValue("editor-body",old,v,0)},restore=restore,revealCaret=hasPalette,
-                            onLayoutMeasured={layout->val h=layout.getLineBottom((layout.lineCount-1).coerceAtLeast(0)).roundToInt();if(bodyLayoutHeight!=h)bodyLayoutHeight=h},hintItalic=!paper)
-                    }else ChecklistWriting(s,m,d,restore,showIntro=introOpen||(!paper&&!dark)||draftChecklistIntro(d.body).isNotBlank(),onActive=::rememberSelection,
-                        onTyped=::fieldValue,revealCaret=hasPalette,onMove={selected=null;closePalette();dismissIme()},focusTarget={id,range->restoreTarget(id,range,showIme=true)},
-                        onRevealIntro={introOpen=true},paper=paper,groupCompleted=paperChecklist,onStructural={before,field,range,after,nextField,nextRange->
-                            if(before.body!=after.body||before.checklist!=after.checklist)rememberStructure(before,field,range,after,nextField,nextRange)
-                            selected=null;closePalette();restoreTarget(nextField,nextRange,showIme=true)
-                        })
-                    if(d.stickers.isNotEmpty()||m.paperStickerEditFor(d.draftId)!=null){
-                        Spacer(Modifier.height(16.dp))
-                        Box(Modifier.fillMaxWidth().padding(horizontal=if(paper)6.dp else 0.dp)){
-                            PaperStickerEditorSection(m,d,paperPalette,stickerOwner,selectedSticker,stickerReveal,onSelect={id->selectedSticker=id;stickerReveal=0L},onAdd=::openStickerFromSpace)
+                            }
+                            Spacer(Modifier.height(8.dp))
                         }
                     }
-                    if(d.attachments.isNotEmpty()){
-                        Spacer(Modifier.height(16.dp));EditorText(s,"Attachments",30,bold=true)
-                        d.attachments.forEach{a->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            EditorIcon(s,ExpandedGlyph.Paperclip,Modifier.size(16.dp),s.gold)
-                            EditorText(s,a.name,30,Modifier.weight(1f).clickable{onOpenAttachment(a)}.padding(8.dp))
-                            ActionChip(s,"Remove "+a.name,"editor-remove-attachment-"+a.id,!m.busy,{m.removeDraftAttachment(a.id)}){Text("×",color=s.muted,fontSize=22.sp)}
-                        }}
+                    EditorSection { // Title and metadata
+                        WriterField("editor-title",d.title,style=if(paper)GrapseePaperTypography.style(if(paperChecklist)27f else if(paperPopulated)28f else 29f,true).copy(color=s.pen,lineHeight=37.sp)
+                            else TextStyle(fontFamily=FontFamily.Serif,fontWeight=FontWeight.Bold,fontSize=s.t(58),color=s.pen,lineHeight=s.t(72)),
+                            hint=if(paper)"Title" else if(d.checklist)"Untitled Checklist" else "Untitled Note",ink=if(paper)paperPalette.muted else s.ink.copy(alpha=.8f),accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=if(compactPaperEditor)48.dp else 36.dp),
+                            accessibility="Title",active={if(selected?.id!="editor-title"&&!palette){selected=null;closePalette()}},restore=restore,onEdit={old,next->if(m.changeTitle(next.text))null else old},
+                            cursorHeightScale=if(paper).78f else 1f)
+                        if(paperPopulated){
+                            PaperText(dateLabel,paperPalette,12.3f,color=paperPalette.secondary)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                m.tags.filter{it.id in d.tags}.forEach{tag->Box(Modifier.heightIn(min=48.dp).clickable(enabled=!m.busy&&!m.saveRequested){dialog="tags"},contentAlignment=Alignment.Center){
+                                    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(paperPalette.tint).padding(horizontal=9.dp,vertical=5.dp)){PaperText("#${tag.name}",paperPalette,12.3f,color=paperPalette.action)}
+                                }}
+                                PaperIconButton("Plus","Add tags",paperPalette,Modifier.testTag("editor-tags-chip"),size=16.dp,enabled=!m.busy&&!m.saveRequested){dialog="tags"}
+                            }
+                        }
+                        if(paperChecklist)PaperChecklistProgress(paperPalette,d.body)
+                        if(!paper){
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                            EditorIcon(s,ExpandedGlyph.CalendarCheck,Modifier.size(15.dp),s.muted)
+                            EditorText(s,dateLabel,26,color=s.muted)
+                            Box(Modifier.size(1.dp,14.dp).background(s.edge))
+                            Row(Modifier.heightIn(min=48.dp).testTag("editor-folder").clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dismissIme();dialog="folder"},verticalAlignment=Alignment.CenterVertically){
+                                EditorIcon(s,ExpandedGlyph.Folder,Modifier.size(15.dp),s.muted)
+                                Spacer(Modifier.width(4.dp));EditorText(s,(m.folders.firstOrNull{it.id==d.folderId}?.name?:"Unfiled")+" ⌄",26,color=s.muted)
+                            }
+                            if(d.tags.isNotEmpty())Box(Modifier.testTag("editor-tags-chip").heightIn(min=48.dp).clickable(enabled=!m.busy&&!m.saveRequested,role=Role.Button){closePalette();dismissIme();dialog="tags"}.padding(4.dp)){
+                                EditorText(s,m.snapshot().tags.firstOrNull{it.id==d.tags.first()}?.name?:"Tags",27,color=s.gold)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.then(if(d.checklist)Modifier.width(42.dp)else Modifier.weight(1f)).height(1.dp).background(if(d.checklist)s.green else s.gold.copy(alpha=.62f)))
+                            if(!d.checklist){
+                                EditorArt(s,"editor_leaf_divider",Modifier.padding(horizontal=7.dp).size(16.dp))
+                                Box(Modifier.weight(1f).height(1.dp).background(s.gold.copy(alpha=.62f)))
+                            }
+                        }
+                        }
                     }
+                    EditorSection { // Writing and checklist input
+                        Spacer(Modifier.height(if(ime)8.dp else if(compactPaperEditor)10.dp else if(paperChecklist)15.dp
+                            else if(paperPopulated)paperMixedFormattingSectionGap(LocalDensity.current,d.checklist&&directFormat&&!hasPalette)
+                            else if(paper)22.dp else 14.dp))
+                        if(!d.checklist){
+                            WriterField("editor-body",d.body,runs=d.runs,style=if(paper)GrapseePaperTypography.style(if(paperPopulated)15.3f else 16f).copy(color=s.pen,lineHeight=24.sp)
+                                else TextStyle(fontFamily=FontFamily.Serif,fontSize=s.t(36),color=s.pen,lineHeight=s.t(53)),
+                                hint=if(paper)"Start writing…"else"Start writing your note…",ink=if(paper)paperPalette.muted else s.muted,accent=s.gold,enabled=!m.busy,modifier=Modifier.fillMaxWidth().heightIn(min=paperEditorBodyMinimum(room,compactPaperEditor)),
+                                accessibility="Body",onEdit={old,next->
+                                    val edit=nativeWriterEdit(old,next)
+                                    val result=m.changeRichBody(next.text,edit?.start,edit?.end,next.selection.start,next.selection.end)
+                                    when{
+                                        result==null->old
+                                        result.intercepted->TextFieldValue(result.text,TextRange(result.selectionStart,result.selectionEnd))
+                                        else->null
+                                    }
+                                },active=::rememberSelection,
+                                onTypedSelection={old,v->fieldValue("editor-body",old,v,0)},restore=restore,revealCaret=hasPalette,
+                                onLayoutMeasured={layout->val h=layout.getLineBottom((layout.lineCount-1).coerceAtLeast(0)).roundToInt();if(bodyLayoutHeight!=h)bodyLayoutHeight=h},hintItalic=!paper)
+                        }else ChecklistWriting(s,m,d,restore,showIntro=introOpen||(!paper&&!dark)||draftChecklistIntro(d.body).isNotBlank(),onActive=::rememberSelection,
+                            onTyped=::fieldValue,revealCaret=hasPalette,onMove={selected=null;closePalette();dismissIme()},focusTarget={id,range->restoreTarget(id,range,showIme=true)},
+                            onRevealIntro={introOpen=true},paper=paper,groupCompleted=paperChecklist,onStructural={before,field,range,after,nextField,nextRange->
+                                if(before.body!=after.body||before.checklist!=after.checklist)rememberStructure(before,field,range,after,nextField,nextRange)
+                                selected=null;closePalette();restoreTarget(nextField,nextRange,showIme=true)
+                            })
+                    }
+                    EditorSection { // Attachments and recovery status
+                        if(d.stickers.isNotEmpty()||m.paperStickerEditFor(d.draftId)!=null){
+                            Spacer(Modifier.height(16.dp))
+                            Box(Modifier.fillMaxWidth().padding(horizontal=if(paper)6.dp else 0.dp)){
+                                PaperStickerEditorSection(m,d,paperPalette,stickerOwner,selectedSticker,stickerReveal,onSelect={id->selectedSticker=id;stickerReveal=0L},onAdd=::openStickerFromSpace)
+                            }
+                        }
+                        if(d.attachments.isNotEmpty()){
+                            Spacer(Modifier.height(16.dp));EditorText(s,"Attachments",30,bold=true)
+                            d.attachments.forEach{a->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                EditorIcon(s,ExpandedGlyph.Paperclip,Modifier.size(16.dp),s.gold)
+                                EditorText(s,a.name,30,Modifier.weight(1f).clickable{onOpenAttachment(a)}.padding(8.dp))
+                                ActionChip(s,"Remove "+a.name,"editor-remove-attachment-"+a.id,!m.busy,{m.removeDraftAttachment(a.id)}){Text("×",color=s.muted,fontSize=22.sp)}
+                            }}
+                        }
 
-                    if(m.activeEditorRecoveryStatus in listOf(ActiveEditorRecoveryStatus.EarlierCopyKept,ActiveEditorRecoveryStatus.Changed,ActiveEditorRecoveryStatus.Failed,ActiveEditorRecoveryStatus.MediaKept)){
-                        val message=when(m.activeEditorRecoveryStatus){
-                            ActiveEditorRecoveryStatus.EarlierCopyKept->"Earlier recovery copy kept. This editor is not protected yet."
-                            ActiveEditorRecoveryStatus.MediaKept->"The media recovery copy is kept. Later edits may need protection."
-                            ActiveEditorRecoveryStatus.Changed->"Another recovery copy changed. This editor is not protected yet."
-                            else->"Recovery copy could not be updated. Your writing is kept here."
+                        if(m.activeEditorRecoveryStatus in listOf(ActiveEditorRecoveryStatus.EarlierCopyKept,ActiveEditorRecoveryStatus.Changed,ActiveEditorRecoveryStatus.Failed,ActiveEditorRecoveryStatus.MediaKept)){
+                            val message=when(m.activeEditorRecoveryStatus){
+                                ActiveEditorRecoveryStatus.EarlierCopyKept->"Earlier recovery copy kept. This editor is not protected yet."
+                                ActiveEditorRecoveryStatus.MediaKept->"The media recovery copy is kept. Later edits may need protection."
+                                ActiveEditorRecoveryStatus.Changed->"Another recovery copy changed. This editor is not protected yet."
+                                else->"Recovery copy could not be updated. Your writing is kept here."
+                            }
+                            EditorText(s,message,24,Modifier.testTag("editor-active-recovery-warning"),color=s.muted)
                         }
-                        EditorText(s,message,24,Modifier.testTag("editor-active-recovery-warning"),color=s.muted)
+                        if(m.conflict)EditorText(s,"The original changed. Save creates a separate note and keeps both versions.",27,color=s.muted)
+                        Spacer(Modifier.height(if(d.checklist||ime)22.dp else if(paper)8.dp else s.d(170)))
                     }
-                    if(m.conflict)EditorText(s,"The original changed. Save creates a separate note and keeps both versions.",27,color=s.muted)
-                    Spacer(Modifier.height(if(d.checklist||ime)22.dp else if(paper)8.dp else s.d(170)))
                 }
-                if(paper&&!paperPopulated&&!paperChecklist&&!hasPalette&&!ime){
-                    PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
-                        enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
-                        onReminder={closePalette();restore=null;dismissIme();dialog="paper-reminder"},
-                        hasReminder=m.paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED})
-                    Spacer(Modifier.height(paperEditorMetaFooterGap(room,compactPaperEditor)))
-                }
-                if(hasPalette){
-                    val available=minOf(330.dp,maxOf(minOf(146.dp,room*.58f),room*(if(ime).49f else .43f)))
-                    WriterPalette(s,commands,slash?.query,query,{query=it},::dismissPalette,::choose,highlighted,
-                        Modifier.heightIn(max=available).padding(bottom=4.dp))
-                }
-                if(paper){
-                    if(paperChecklist)PaperChecklistToolbar(paperPalette,!m.busy&&!m.saveRequested,
-                        onIndent={commands.firstOrNull{it.id=="indent-1"}?.let(::choose)},onSort={dialog="checklist-sort"},onDue={dialog="checklist-date"},onAttach={onPickAttachment(false)},onTags={dialog="tags"})
-                    else{
-                        if(paperPopulated&&directFormat&&!hasPalette)PaperLiveFormattingStrip(paperPalette,!m.busy&&!m.saveRequested,{id->commands.firstOrNull{it.id==id}?.let(::choose)}){
-                            openPalette()
+                EditorSection { // Formatting and action bars
+                    if(paper&&!paperPopulated&&!paperChecklist&&!hasPalette&&!ime){
+                        PaperEditorMeta(paperPalette,if(d.tags.isEmpty())"Add tags"else m.tags.filter{it.id in d.tags}.joinToString(", "){it.name},
+                            enabled=!m.busy&&!m.saveRequested,onTags={closePalette();dismissIme();dialog="tags"},
+                            onReminder={closePalette();restore=null;dismissIme();dialog="paper-reminder"},
+                            hasReminder=m.paperReminders.items.any{it.draftId==d.draftId&&it.status==PaperReminderStatus.STAGED})
+                        Spacer(Modifier.height(paperEditorMetaFooterGap(room,compactPaperEditor)))
+                    }
+                    if(hasPalette){
+                        val available=minOf(330.dp,maxOf(minOf(146.dp,room*.58f),room*(if(ime).49f else .43f)))
+                        WriterPalette(s,commands,slash?.query,query,{query=it},::dismissPalette,::choose,highlighted,
+                            Modifier.heightIn(max=available).padding(bottom=4.dp))
+                    }
+                    if(paper){
+                        if(paperChecklist)PaperChecklistToolbar(paperPalette,!m.busy&&!m.saveRequested,
+                            onIndent={commands.firstOrNull{it.id=="indent-1"}?.let(::choose)},onSort={dialog="checklist-sort"},onDue={dialog="checklist-date"},onAttach={onPickAttachment(false)},onTags={dialog="tags"})
+                        else{
+                            if(paperPopulated&&directFormat&&!hasPalette)PaperLiveFormattingStrip(paperPalette,!m.busy&&!m.saveRequested,{id->commands.firstOrNull{it.id==id}?.let(::choose)}){
+                                openPalette()
+                            }
+                            PaperEditorToolbar(paperPalette,!m.busy&&!m.saveRequested,m.isRecordingVoice,
+                                onFormat={if(paperPopulated){directFormat=!directFormat;if(!directFormat)openPalette()}else openPalette()},onChecklist={if(d.checklist){val row=taskAnchors(d.body).lastOrNull();if(row!=null)restoreTarget(taskId(row),TextRange(row.task.text.length),showIme=true)}else commands.firstOrNull{it.id=="insert-checklist"}?.let(::choose)},
+                                onAttach={onPickAttachment(false)},onImage={onPickAttachment(true)},onScan=onScan,onVoice=onVoice)
                         }
-                        PaperEditorToolbar(paperPalette,!m.busy&&!m.saveRequested,m.isRecordingVoice,
-                            onFormat={if(paperPopulated){directFormat=!directFormat;if(!directFormat)openPalette()}else openPalette()},onChecklist={if(d.checklist){val row=taskAnchors(d.body).lastOrNull();if(row!=null)restoreTarget(taskId(row),TextRange(row.task.text.length),showIme=true)}else commands.firstOrNull{it.id=="insert-checklist"}?.let(::choose)},
-                            onAttach={onPickAttachment(false)},onImage={onPickAttachment(true)},onScan=onScan,onVoice=onVoice)
-                    }
-                }else {
-                Row(Modifier.fillMaxWidth().padding(bottom=3.dp),verticalAlignment=Alignment.CenterVertically){
-                    Box(Modifier.size(48.dp).testTag("editor-insert").clickable(enabled=!m.busy&&!m.saveRequested){openPalette()}
-                        .semantics{contentDescription="Insert or format"},contentAlignment=Alignment.Center){
-                        Box(Modifier.size(44.dp).editorChrome(s,EditorFinish.Circle),contentAlignment=Alignment.Center){EditorIcon(s,ExpandedGlyph.Add,Modifier.size(20.dp))}
-                    }
-                    if(!hasPalette&&!m.isRecordingVoice&&selected?.range?.collapsed==false) {
-                        val actual=selected
-                        val target=actual?.let{fieldTarget(d,it.id)}
-                        val coverages=remember(d.runs,d.body,actual){
-                            if(actual==null||target==null)emptyMap()else{
-                                val local=target.intro
-                                val marks=if(local!=null)local.markRuns(d.runs)else d.runs
-                                val a=if(local!=null)actual.range.min else target.raw(actual.range.min)
-                                val b=if(local!=null)actual.range.max else target.raw(actual.range.max)
-                                listOf("bold","italic","underline").associateWith{writerMarkCoverage(marks,a,b,it)}
+                    }else {
+                    Row(Modifier.fillMaxWidth().padding(bottom=3.dp),verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.size(48.dp).testTag("editor-insert").clickable(enabled=!m.busy&&!m.saveRequested){openPalette()}
+                            .semantics{contentDescription="Insert or format"},contentAlignment=Alignment.Center){
+                            Box(Modifier.size(44.dp).editorChrome(s,EditorFinish.Circle),contentAlignment=Alignment.Center){EditorIcon(s,ExpandedGlyph.Add,Modifier.size(20.dp))}
+                        }
+                        if(!hasPalette&&!m.isRecordingVoice&&selected?.range?.collapsed==false) {
+                            val actual=selected
+                            val target=actual?.let{fieldTarget(d,it.id)}
+                            val coverages=remember(d.runs,d.body,actual){
+                                if(actual==null||target==null)emptyMap()else{
+                                    val local=target.intro
+                                    val marks=if(local!=null)local.markRuns(d.runs)else d.runs
+                                    val a=if(local!=null)actual.range.min else target.raw(actual.range.min)
+                                    val b=if(local!=null)actual.range.max else target.raw(actual.range.max)
+                                    listOf("bold","italic","underline").associateWith{writerMarkCoverage(marks,a,b,it)}
+                                }
+                            }
+                            listOf("bold" to "B","italic" to "I","underline" to "U").forEach{(id,mark)->
+                                ActionChip(s,id.replaceFirstChar{it.uppercase()},"editor-format-"+id,!m.busy&&!m.saveRequested,{commands.firstOrNull{it.id==id}?.let(::choose)},coverages[id]?:WriterMarkCoverage.None) {
+                                    Text(mark,fontFamily=FontFamily.Serif,color=s.ink,fontSize=18.sp,fontWeight=if(id=="bold")FontWeight.Bold else FontWeight.Normal,
+                                        fontStyle=if(id=="italic")FontStyle.Italic else FontStyle.Normal,textDecoration=if(id=="underline")TextDecoration.Underline else TextDecoration.None)
+                                }
                             }
                         }
-                        listOf("bold" to "B","italic" to "I","underline" to "U").forEach{(id,mark)->
-                            ActionChip(s,id.replaceFirstChar{it.uppercase()},"editor-format-"+id,!m.busy&&!m.saveRequested,{commands.firstOrNull{it.id==id}?.let(::choose)},coverages[id]?:WriterMarkCoverage.None) {
-                                Text(mark,fontFamily=FontFamily.Serif,color=s.ink,fontSize=18.sp,fontWeight=if(id=="bold")FontWeight.Bold else FontWeight.Normal,
-                                    fontStyle=if(id=="italic")FontStyle.Italic else FontStyle.Normal,textDecoration=if(id=="underline")TextDecoration.Underline else TextDecoration.None)
-                            }
+                        if(!hasPalette&&!m.isRecordingVoice&&selected?.range?.collapsed==true){
+                            val choices=m.pendingRichStyles.filterValues{it.isNotEmpty()}.entries.take(2)
+                            if(choices.isNotEmpty())Text(choices.joinToString(" · "){(k,v)->if(v=="true")k.replaceFirstChar{it.uppercase()} else v},
+                                Modifier.widthIn(max=105.dp).clickable{openPalette()}.padding(horizontal=6.dp),color=s.gold,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if(m.isRecordingVoice)TextButton(onClick=onVoice,modifier=Modifier.testTag("editor-stop-recording")){EditorMiniIcon(EditorMiniGlyph.Stop,s.gold,Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("Stop recording",color=s.gold)}
+                        if(m.canUndo||m.canRedo){
+                            ActionChip(s,"Undo","editor-undo",m.canUndo&&!m.saveRequested,{undoOrRedo(false)}){EditorMiniIcon(EditorMiniGlyph.Undo,s.ink,Modifier.size(23.dp))}
+                            ActionChip(s,"Redo","editor-redo",m.canRedo&&!m.saveRequested,{undoOrRedo(true)}){EditorMiniIcon(EditorMiniGlyph.Redo,s.ink,Modifier.size(23.dp))}
                         }
                     }
-                    if(!hasPalette&&!m.isRecordingVoice&&selected?.range?.collapsed==true){
-                        val choices=m.pendingRichStyles.filterValues{it.isNotEmpty()}.entries.take(2)
-                        if(choices.isNotEmpty())Text(choices.joinToString(" · "){(k,v)->if(v=="true")k.replaceFirstChar{it.uppercase()} else v},
-                            Modifier.widthIn(max=105.dp).clickable{openPalette()}.padding(horizontal=6.dp),color=s.gold,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.weight(1f))
-                    if(m.isRecordingVoice)TextButton(onClick=onVoice,modifier=Modifier.testTag("editor-stop-recording")){EditorMiniIcon(EditorMiniGlyph.Stop,s.gold,Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("Stop recording",color=s.gold)}
-                    if(m.canUndo||m.canRedo){
-                        ActionChip(s,"Undo","editor-undo",m.canUndo&&!m.saveRequested,{undoOrRedo(false)}){EditorMiniIcon(EditorMiniGlyph.Undo,s.ink,Modifier.size(23.dp))}
-                        ActionChip(s,"Redo","editor-redo",m.canRedo&&!m.saveRequested,{undoOrRedo(true)}){EditorMiniIcon(EditorMiniGlyph.Redo,s.ink,Modifier.size(23.dp))}
-                    }
-                }
                 }
             }
         }

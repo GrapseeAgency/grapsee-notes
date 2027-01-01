@@ -88,6 +88,8 @@ internal fun paperEditorMetaFooterGap(room:Dp,compact:Boolean):Dp=if(compact)8.d
             GrapseePaperIcon("ChevronDown",null,Modifier.offset(y=opticalY).size(13.dp),tint=p.secondary)
         }
         if(trailingOverride!=null){
+            PaperIconButton("ImagePlus",if(hasCover)"Change cover" else "Add cover",p,
+                Modifier.testTag("editor-art"),size=19.dp,tint=p.action,enabled=enabled,action=onCover)
             val (label,action)=trailingOverride
             if(label=="Due date"){
                 Row(Modifier.heightIn(min=48.dp).widthIn(min=48.dp).testTag("checklist-due-date").clickable(enabled=enabled,role=Role.Button,onClick=action),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){

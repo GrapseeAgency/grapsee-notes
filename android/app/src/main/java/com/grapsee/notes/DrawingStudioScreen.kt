@@ -91,7 +91,13 @@ import kotlin.math.ln
 import kotlin.math.pow
 
 private data class StudioPalette(val dark:Boolean,val background:Color,val lower:Color,val panel:Color,val raised:Color,
-    val border:Color,val gold:Color,val ink:Color,val muted:Color,val selectedStart:Color,val selectedEnd:Color,val olive:Color,val track:Color)
+    val border:Color,val gold:Color,val ink:Color,val muted:Color,val selectedStart:Color,val selectedEnd:Color,val olive:Color,val track:Color,
+    val onSelected:Color=Color(0xfff8f1d4),val family:FontFamily=FontFamily.Serif)
+
+private fun paperStudioPalette(p:GrapseePaperPalette) = StudioPalette(
+    p.dark,p.background,p.background,p.surface,p.surface,p.divider,p.action,p.text,p.secondary,
+    p.primaryFill,p.primaryFill,p.action,p.divider,p.onPrimary,GrapseePaperTypography.family)
+
 private fun studioPalette(dark:Boolean) = if(dark) StudioPalette(true,Color(0xff0a100e),Color(0xff060b0a),
     Color(0xff101711),Color(0xff1b2118),Color(0xff5c5c47),Color(0xfff3e5b6),Color(0xfff6efda),
     Color(0xffc2bfa8),Color(0xff697525),Color(0xff303b19),Color(0xff9aab44),Color(0xff373c2d))
@@ -179,7 +185,7 @@ private fun studioMatchesRail(rail:StudioRail,toolId:String):Boolean = when(rail
 @Composable private fun StudioText(text:String,p:StudioPalette,size:Int,modifier:Modifier=Modifier,
     strong:Boolean=false,muted:Boolean=false,serif:Boolean=true,maxLines:Int=1,center:Boolean=false,color:Color?=null) {
     Text(text,modifier=modifier,color=color?:if(muted)p.muted else p.ink,fontSize=size.sp,
-        fontFamily=if(serif)FontFamily.Serif else FontFamily.SansSerif,fontWeight=if(strong)FontWeight.SemiBold else FontWeight.Normal,
+        fontFamily=if(serif)p.family else FontFamily.SansSerif,fontWeight=if(strong)FontWeight.SemiBold else FontWeight.Normal,
         textAlign=if(center)TextAlign.Center else null,lineHeight=(size*1.15f).sp,
         maxLines=maxLines,overflow=TextOverflow.Ellipsis,letterSpacing=0.sp)
 }
@@ -199,7 +205,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
         Box(Modifier.size(size.coerceAtMost(hitSize)).clip(shape)
             .background(Brush.verticalGradient(if(selected)listOf(p.selectedStart,p.selectedEnd) else listOf(p.raised,p.panel)))
             .border(.65.dp,if(selected)p.gold else p.border,shape),contentAlignment=Alignment.Center){
-            StudioGlyphView(glyph,if(!enabled)p.muted.copy(alpha=.36f)else if(selected)Color(0xfff8f1d4) else p.gold,Modifier.size(size*.5f))
+            StudioGlyphView(glyph,if(!enabled)p.muted.copy(alpha=.36f)else if(selected)p.onSelected else p.gold,Modifier.size(size*.5f))
         }
     }
 }
@@ -212,7 +218,7 @@ private fun Modifier.studioSurface(p:StudioPalette,shape:RoundedCornerShape=Roun
     Row(base.heightIn(min=hit).studioSurface(p,RoundedCornerShape(50),chosen)
         .semantics{selected=chosen}.clickable(enabled=enabled,role=Role.Button,onClick=onClick)
         .padding(horizontal=if(small)9.dp else 12.dp,vertical=5.dp),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically){
-        val ink=if(!enabled)p.muted.copy(alpha=.45f)else if(chosen)Color(0xfff8f1d4) else p.ink
+        val ink=if(!enabled)p.muted.copy(alpha=.45f)else if(chosen)p.onSelected else p.ink
         if(glyph!=null){StudioGlyphView(glyph,ink,Modifier.size(if(small)15.dp else 19.dp));Spacer(Modifier.width(6.dp))}
         StudioText(text,p,if(small)12 else 14,strong=chosen,color=ink,center=true)
     }
@@ -562,7 +568,7 @@ private class StudioMediaActions(
  * one controller and the exact same tools, not a fixture or a flattened mockup. */
 @Composable internal fun DrawingStudioScreen(engine:DrawingEngine,dark:Boolean,onBack:()->Unit,
     onSave:suspend (DrawingDocument)->Unit,modifier:Modifier=Modifier,saveStatus:String="Draft",baseline:DrawingDocument=engine.document) {
-    val p=studioPalette(dark)
+    val p=if(LocalGrapseePaper.current)paperStudioPalette(GrapseePaperPalette(dark)) else studioPalette(dark)
     val context=LocalContext.current
     remember(context.applicationContext){DrawingRaster.initialize(context.applicationContext);true}
     val scope=rememberCoroutineScope()
@@ -933,7 +939,7 @@ private class StudioMediaActions(
                             Column(Modifier.fillMaxWidth().studioSurface(p,RoundedCornerShape(12.dp),chosen).padding(8.dp).testTag("drawing-layer-${layer.id}")){
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                                     StudioGlyphView(StudioGlyph.Layers,p.gold,Modifier.size(20.dp))
-                                    StudioText(layer.name,p,15,Modifier.weight(1f).clickable(role=Role.Button){mutate{engine.selectLayer(layer.id)}},true,color=if(chosen)Color(0xfff8f1d4)else p.ink)
+                                    StudioText(layer.name,p,15,Modifier.weight(1f).clickable(role=Role.Button){mutate{engine.selectLayer(layer.id)}},true,color=if(chosen)p.onSelected else p.ink)
                                     StudioIconButton(p,if(layer.visible)StudioGlyph.Eye else StudioGlyph.EyeOff,if(layer.visible)"Hide layer"else"Show layer","drawing-layer-visible-${layer.id}",{mutate{engine.setLayer(layer.id,visible=!layer.visible)}},size=29.dp)
                                     StudioIconButton(p,if(layer.locked)StudioGlyph.Lock else StudioGlyph.Unlock,if(layer.locked)"Unlock layer"else"Lock layer","drawing-layer-lock-${layer.id}",{mutate{engine.setLayer(layer.id,locked=!layer.locked)}},size=29.dp)
                                     StudioIconButton(p,StudioGlyph.Trash,"Delete layer","drawing-layer-delete-${layer.id}",{layerDelete=layer.id;panel=StudioPanel.ConfirmLayerDelete},size=29.dp,enabled=activeFrame.layers.size>1&&!layer.locked)
@@ -1358,7 +1364,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         Row(Modifier.fillMaxWidth().padding(horizontal=11.dp,vertical=3.dp).studioSurface(p,RoundedCornerShape(50)).heightIn(min=41.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
             StudioGlyphView(StudioGlyph.Search,p.gold,Modifier.size(20.dp))
             BasicTextField(value=query,onValueChange=onQuery,modifier=Modifier.weight(1f).testTag("drawing-search"),singleLine=true,
-                textStyle=TextStyle(color=p.ink,fontSize=13.sp,fontFamily=FontFamily.Serif),cursorBrush=SolidColor(p.gold),
+                textStyle=TextStyle(color=p.ink,fontSize=13.sp,fontFamily=p.family),cursorBrush=SolidColor(p.gold),
                 decorationBox={inner->Box{if(query.isEmpty())StudioText("Search tools, brushes, effects, or actions…",p,12,muted=true);inner()}})
             if(query.isNotEmpty())StudioIconButton(p,StudioGlyph.Close,"Clear search","drawing-clear-search",{onQuery("")},size=26.dp)
             else StudioIconButton(p,StudioGlyph.Sliders,"Search filters","drawing-search-filters",{onOpenPanel(StudioPanel.SearchFilters)},size=26.dp)
@@ -1421,8 +1427,8 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
                 Column(Modifier.weight(1f).heightIn(min=49.dp).then(if(chosen)Modifier.studioSurface(p,RoundedCornerShape(13.dp),true)else Modifier)
                     .testTag(action.tag).semantics{selected=chosen}.clickable(role=Role.Button,onClick=action.action).padding(vertical=5.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    StudioGlyphView(action.glyph,if(chosen)Color(0xfff8f1d4)else p.gold,Modifier.size(23.dp))
-                    StudioText(action.label,p,11,strong=chosen,center=true,color=if(chosen)Color(0xfff8f1d4)else p.ink)
+                    StudioGlyphView(action.glyph,if(chosen)p.onSelected else p.gold,Modifier.size(23.dp))
+                    StudioText(action.label,p,11,strong=chosen,center=true,color=if(chosen)p.onSelected else p.ink)
                 }
             }
         }
@@ -1496,7 +1502,7 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
 }
 @Composable private fun StudioField(p:StudioPalette,value:String,onValue:(String)->Unit,placeholder:String,tag:String,modifier:Modifier=Modifier,single:Boolean=true){
     BasicTextField(value=value,onValueChange=onValue,modifier.fillMaxWidth().heightIn(min=if(single)43.dp else 90.dp).studioSurface(p,RoundedCornerShape(10.dp)).padding(11.dp).testTag(tag),
-        singleLine=single,textStyle=TextStyle(color=p.ink,fontSize=15.sp,fontFamily=FontFamily.Serif),cursorBrush=SolidColor(p.gold),
+        singleLine=single,textStyle=TextStyle(color=p.ink,fontSize=15.sp,fontFamily=p.family),cursorBrush=SolidColor(p.gold),
         decorationBox={inner->Box{if(value.isEmpty())StudioText(placeholder,p,14,muted=true);inner()}})
 }
 @Composable private fun StudioActionRow(p:StudioPalette,label:String,glyph:StudioGlyph,tag:String,onClick:()->Unit,subtitle:String?=null) {
@@ -1519,8 +1525,8 @@ private data class StudioAction(val label:String,val glyph:StudioGlyph,val tag:S
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
         Row(Modifier.weight(1f).testTag("drawing-tool-${tool.id}").semantics{selected=chosen}.clickable(role=Role.Button,onClick=onClick),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            StudioGlyphView(studioToolGlyph(tool.id),if(chosen)Color(0xfff8f1d4)else p.gold,Modifier.size(30.dp),ornament=true)
-            Column(Modifier.weight(1f)){StudioText(tool.name,p,15,strong=true,color=if(chosen)Color(0xfff8f1d4)else p.ink);StudioText(tool.description,p,12,maxLines=3,color=if(chosen)Color(0xffe8e4ce)else p.muted)}
+            StudioGlyphView(studioToolGlyph(tool.id),if(chosen)p.onSelected else p.gold,Modifier.size(30.dp),ornament=true)
+            Column(Modifier.weight(1f)){StudioText(tool.name,p,15,strong=true,color=if(chosen)p.onSelected else p.ink);StudioText(tool.description,p,12,maxLines=3,color=if(chosen)p.onSelected.copy(alpha=.9f)else p.muted)}
         }
         StudioIconButton(p,StudioGlyph.Star,if(favourite)"Remove favourite ${tool.name}"else"Favourite ${tool.name}","drawing-favourite-${tool.id}",onFavorite,size=32.dp,selected=favourite)
     }

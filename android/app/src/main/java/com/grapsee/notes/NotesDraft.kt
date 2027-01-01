@@ -67,7 +67,16 @@ fun validNoteTemplate(template:NoteTemplate):Boolean =
  * replaced; written title/body require deliberately confirmed replacement. */
 fun applyNoteTemplate(draft:Draft,template:NoteTemplate,replaceConfirmed:Boolean=false):Draft?{
     if(!validNoteTemplate(template)||draft.hasWrittenContent&&!replaceConfirmed)return null
-    return draft.copy(title=template.noteTitle,body=template.body,checklist=template.checklist,
+    // Only seed untouched new drafts. A deliberate removal is a cover choice too.
+    val seedCover = draft.original == null && !draft.hasWrittenContent && draft.hideCover != true &&
+        draft.customCover == null && draft.artIndex == null && draft.paperCoverIndex == null
+    val cover = if (seedCover) when (template.id) {
+        "paper-weekly-planner" -> 5 // Mountain journal
+        "paper-meeting-notes" -> 6 // Daisy notebook
+        "paper-habit-tracker" -> 8 // Cherries
+        else -> null
+    } else draft.paperCoverIndex
+    return draft.copy(paperCoverIndex=cover,title=template.noteTitle,body=template.body,checklist=template.checklist,
         runs=template.runs.toList(),richVersion=1)
 }
 /** Legacy raw markup is projected only when an editor is truly opened.
