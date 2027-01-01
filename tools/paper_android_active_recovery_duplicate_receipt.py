@@ -61,16 +61,20 @@ def prove_modal_geometry(x,selected,folder=None):
         return v
     def contains(a,z):return a[0]<=z[0] and a[1]<=z[1] and a[2]>=z[2] and a[3]>=z[3]
     for which,tag in (("other",next(k for k in labels if k!=selected)),("selected",selected)):
-        y=x[which];require(set(y)=={"tag","label","nodeId","density","semanticSize","composeBounds","scrollBounds","nativeBounds","windowBounds","visibleEnabledUniqueNativeAction","nativeHierarchySHA256","nativeScreenshotSHA256"} and y["tag"]==tag and y["label"]==labels[tag] and y["visibleEnabledUniqueNativeAction"] is True,"Actual modal action identity/visibility differs")
+        y=x[which];require(set(y)=={"tag","label","nodeId","density","semanticSize","composeBounds","scrollBounds","nativeBounds","windowBounds","nativeWindowId","visibleEnabledUniqueNativeAction","nativeHierarchySHA256","nativeScreenshotSHA256","axReadinessSHA256"} and y["tag"]==tag and y["label"]==labels[tag] and y["visibleEnabledUniqueNativeAction"] is True,"Actual modal action identity/visibility differs")
         ids.append(y["nodeId"]);density=y["density"]
         require(type(density) in (int,float) and math.isfinite(density) and 1<=density<=5,"Actual density invalid")
         c=rect(y["composeBounds"]);v=rect(y["scrollBounds"]);n=rect(y["nativeBounds"],True);w=rect(y["windowBounds"],True);size=y["semanticSize"]
         require(isinstance(size,list) and len(size)==2 and all(type(a) is int and a>0 for a in size) and all(c[i+2]-c[i]>=size[i]-1 and (c[i+2]-c[i])/density>=47.98 and (n[i+2]-n[i])/density>=47.98 for i in (0,1)),"Actual modal action below full48")
         require(contains(v,c) and contains(w,n) and contains([0,0,891,1980],w) and all(abs(n[i]-w[i%2]-c[i])<=.51 for i in range(4)),"Actual native modal action clipped/outside real window or mismatched geometry")
-        require(all(isinstance(y[k],str) and D.HEX.fullmatch(y[k]) for k in ("nativeHierarchySHA256","nativeScreenshotSHA256")),"Actual modal raw sidecar digest invalid")
+        require(type(y["nativeWindowId"]) is int and y["nativeWindowId"]>=0,"Actual native foreground window ID invalid")
+        require(all(isinstance(y[k],str) and D.HEX.fullmatch(y[k]) for k in ("nativeHierarchySHA256","nativeScreenshotSHA256","axReadinessSHA256")),"Actual modal raw sidecar digest invalid")
         if folder is not None:
             name=selected+"-"+tag+"-target";hp=folder/(name+"-hierarchy.txt");pp=folder/(name+".png")
             require(digest(b(hp))==y["nativeHierarchySHA256"] and digest(b(pp))==y["nativeScreenshotSHA256"],"Actual modal raw screenshot/hierarchy digest differs")
+            rp=folder/(selected+"-"+tag+"-ax-ready.json")
+            require(digest(b(rp))==y["axReadinessSHA256"],"Actual AX readiness raw sidecar digest differs")
+            prove_ax_ready(obj(rp),x,y)
             png_pixels(b(pp),891,1980,True)
             lines=raw(hp).splitlines();require(lines and lines[0]=="actual foreground package=com.grapsee.notes","Actual modal foreground hierarchy package differs")
             rect_text=f"bounds=[{n[0]},{n[1]}][{n[2]},{n[3]}]"
@@ -83,8 +87,31 @@ def prove_modal_geometry(x,selected,folder=None):
                 if any(re.search(label_pattern,z) for z in lines[i:end]):matching.append(i)
             require(len(matching)==1,"Actual independent foreground clickable action geometry/label missing or ambiguous")
     require(all(type(i) is int and i>0 for i in ids) and len(set(ids))==4,"Actual modal and two distinct action identities not established")
-    require(x["other"]["density"]==x["selected"]["density"] and x["other"]["windowBounds"]==x["selected"]["windowBounds"],"Actual same foreground modal viewport differs")
+    require(x["other"]["density"]==x["selected"]["density"] and x["other"]["windowBounds"]==x["selected"]["windowBounds"] and x["other"]["nativeWindowId"]==x["selected"]["nativeWindowId"],"Actual same foreground modal viewport differs")
     return x
+
+def prove_ax_ready(r,modal,action):
+    require(set(r)=={"dialogNodeId","scrollNodeId","actionNodeId","tag","label","modalBounds","scrollBounds","actionBounds","observations","acceptedWindowId","stableSamples","stableDurationMillis"} and r["dialogNodeId"]==modal["dialogNodeId"] and r["scrollNodeId"]==modal["scrollNodeId"] and r["actionNodeId"]==action["nodeId"] and r["tag"]==action["tag"] and r["label"]==action["label"] and r["scrollBounds"]==action["scrollBounds"] and r["actionBounds"]==action["composeBounds"] and r["acceptedWindowId"]==action["nativeWindowId"],"Actual AX readiness same rendered owner/geometry differs")
+    m=r["modalBounds"];w=action["windowBounds"];n=action["nativeBounds"]
+    require(isinstance(m,list) and len(m)==4 and all(type(v) in (int,float) and math.isfinite(v) for v in m) and m[:2]==[0,0] and m[2]>0 and m[3]>0 and all(abs(m[2+i]-(w[2+i]-w[i]))<=.51 for i in (0,1)),"Actual AX modal/root geometry differs")
+    rows=r["observations"];count=r["stableSamples"];duration=r["stableDurationMillis"]
+    require(isinstance(rows,list) and 2<=len(rows)<=110 and type(count) is int and 2<=count<=len(rows) and type(duration) is int and 160<=duration<=12000,"Actual AX bounded readiness observation missing")
+    def physical(v):
+        return isinstance(v,list) and len(v)==4 and all(type(a) is int for a in v)
+    def geom(a):
+        return a[2]>a[0] and a[3]>a[1]
+    previous=0
+    def same(row):
+        return row["rootMatchesModal"] is True and row["rootPackage"]=="com.grapsee.notes" and row["rootWindowId"]==action["nativeWindowId"] and row["rootBounds"]==w and row["expectedNativeBounds"]==n and row["candidates"]==[n]
+    for row in rows:
+        require(isinstance(row,dict) and set(row)=={"uptimeMillis","rootPackage","rootWindowId","rootBounds","rootMatchesModal","expectedNativeBounds","candidates","actualSameOwnerAndRaw"} and type(row["uptimeMillis"]) is int and row["uptimeMillis"]>previous and row["actualSameOwnerAndRaw"] is True and type(row["rootWindowId"]) is int and (row["rootPackage"] is None or isinstance(row["rootPackage"],str)) and type(row["rootMatchesModal"]) is bool and physical(row["rootBounds"]) and physical(row["expectedNativeBounds"]) and isinstance(row["candidates"],list) and all(physical(a) and geom(a) for a in row["candidates"]),"Actual AX live observation invalid")
+        a=row["rootBounds"]
+        match=row["rootPackage"]=="com.grapsee.notes" and row["rootWindowId"]>=0 and geom(a) and a[0]>=0 and a[1]>=0 and a[2]<=891 and a[3]<=1980 and all(abs(m[i+2]-(a[i+2]-a[i]))<=.51 for i in (0,1))
+        require(row["rootMatchesModal"]==match and all(abs(row["expectedNativeBounds"][i]-a[i%2]-action["composeBounds"][i])<=.51 for i in range(4)) and all(v==row["expectedNativeBounds"] for v in row["candidates"]) and (match or not row["candidates"]),"Actual AX sample root/candidate association differs")
+        previous=row["uptimeMillis"]
+    require(all(same(row) for row in rows[-count:]) and (count==len(rows) or not same(rows[-count-1])) and rows[-1]["uptimeMillis"]-rows[-count]["uptimeMillis"]==duration and rows[-1]["uptimeMillis"]-rows[0]["uptimeMillis"]<=12000,"Actual exact same unique foreground AX action was not continuously observed")
+    return r
+
 
 def prove_rendered(x,committed=False):
     keys=("Discard","Later") if committed else ("Resume","Discard","Later")

@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,12 +25,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.ImeAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -333,12 +338,16 @@ private data class PaperPresetEntry(val id:String,val name:String,val brush:Draw
         "pages"->PaperAdvancedWorkspaceMenu(p,AdvancedDrawingPage.Presets,{dialog=null},onFullControls,onPage)
         "create"->AlertDialog(onDismissRequest={dialog=null},containerColor=p.surface,title={PaperText("Name your preset",p,18f,true)},
             text={Column(Modifier.fillMaxWidth()){
+                val focus=LocalFocusManager.current
+                val keyboard=LocalSoftwareKeyboardController.current
                 BasicTextField(name,{name=it.takeCompleteGraphemes(120)},Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("paper-preset-name"),
-                    textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true)
+                    textStyle=GrapseePaperTypography.style(14f).copy(color=p.text),cursorBrush=SolidColor(p.action),singleLine=true,
+                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
+                    keyboardActions=KeyboardActions(onDone={focus.clearFocus();keyboard?.hide()}))
                 if(engine.brush.advancedBrush!=null)PaperAdvancedToggle(p,"Save current ink",saveColour,"paper-preset-save-ink"){saveColour=it}
             }},
-            confirmButton={TextButton(enabled=name.isNotBlank(),onClick=::saveCurrent){PaperText("Save",p,14f,true,color=p.action)}},
-            dismissButton={TextButton(onClick={dialog=null}){PaperText("Cancel",p,14f,color=p.secondary)}})
+            confirmButton={TextButton(enabled=name.isNotBlank(),onClick=::saveCurrent,modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp)){PaperText("Save",p,14f,true,color=p.action)}},
+            dismissButton={TextButton(onClick={dialog=null},modifier=Modifier.heightIn(min=48.dp).widthIn(min=48.dp)){PaperText("Cancel",p,14f,color=p.secondary)}})
         "record"->AlertDialog(onDismissRequest={dialog=null},containerColor=p.surface,title={PaperText(selected?.name?:"Preset",p,18f,true)},
             text={Column(Modifier.fillMaxWidth()){
                 PaperAdvancedPrimary(p,"Use preset","paper-preset-menu-use",selected!=null){dialog=null;usePreset()}

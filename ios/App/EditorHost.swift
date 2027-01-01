@@ -1408,10 +1408,15 @@ private struct PaperScanFlow:View{
                             ZStack{
                                 RoundedRectangle(cornerRadius:10).fill(current?.filter==value ? p.tint:p.fill).frame(width:58,height:55)
                                 if reviewReady,let image=filters[value]{Image(uiImage:image).resizable().scaledToFit().frame(width:50,height:47)}
-                            }
+                            }.accessibilityHidden(true)
                             PaperCopy(value:value.rawValue,size:11.5,bold:current?.filter==value,color:current?.filter==value ? p.action:p.secondary)
+                                .accessibilityHidden(true)
                         }.frame(maxWidth:.infinity,minHeight:74).contentShape(Rectangle())
-                    }.disabled(busy || !reviewReady).accessibilityIdentifier("paper-scan-filter-"+value.rawValue).accessibilityAddTraits(current?.filter==value ? .isSelected:[])
+                    }.disabled(busy || !reviewReady)
+                        .accessibilityElement(children:.ignore)
+                        .accessibilityLabel(value.rawValue).accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("paper-scan-filter-"+value.rawValue)
+                        .accessibilityAddTraits(current?.filter==value ? .isSelected:[])
                 }
             }.padding(.horizontal,16)
             HStack(spacing:12){

@@ -87,4 +87,51 @@ class TestSupplementalPure(unittest.TestCase):
         docs,rows,media=photo();media[C]["version"]=8
         with self.assertRaises(ValueError):check_photo(docs,[A,B],B,rows,media)
 
+
+class TestSupplementalSealPure(unittest.TestCase):
+    """Only orchestration negatives; mocks are never native evidence."""
+    def test_missing_real_source_or_build_never_passes(self):
+        from tempfile import TemporaryDirectory
+        import paper_iphone_artwork_extra_receipt as r
+        with TemporaryDirectory() as td:
+            x=r.seal(Path(td),"a"*40)
+        self.assertFalse(x["gatePassed"])
+        self.assertEqual(set(x["cases"]),set(r.LABELS))
+        self.assertTrue(all(not v["passed"] for v in x["cases"].values()))
+        self.assertEqual(x["canonicalFrames"],0)
+        self.assertFalse(x["filesPickerSelection"])
+
+    def test_actual_case_failure_or_reused_guest_fail_closed(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        import paper_iphone_artwork_extra_receipt as r
+        from uuid import uuid4
+        with TemporaryDirectory() as td:
+            d=Path(td);m={"revision":"a"*40}
+            for name in ("source-manifest-after-cases.json","source-manifest-before.json"):
+                (d/name).write_text(__import__("json").dumps(m))
+            ids={label:str(uuid4()) for label in r.LABELS}
+            def fake_case(_directory,label,_build):
+                return dict(passed=True,guest={"udid":ids[label]})
+            def failed_case(directory,label,build):
+                if label==r.LABELS[-1]:raise ValueError("fake missing case proof")
+                return fake_case(directory,label,build)
+            with patch.object(r,"verify_source",return_value={"pure-test":1}),patch.object(r,"verify_extra_build",return_value={"pure-test":True}):
+                with patch.object(r,"verify_case",side_effect=failed_case):
+                    x=r.seal(d,"a"*40)
+                    self.assertFalse(x["gatePassed"])
+                    self.assertFalse(x["cases"][r.LABELS[-1]]["passed"])
+                ids[r.LABELS[-1]]=ids[r.LABELS[0]]
+                with patch.object(r,"verify_case",side_effect=fake_case):
+                    x=r.seal(d,"a"*40)
+                    self.assertFalse(x["gatePassed"])
+                    self.assertIn("Actual guest reused",x["errors"])
+                # A real recorded source-after mismatch blocks even a
+                # synthetic mock of the individual case verifier.
+                (d/"source-manifest-after-cases.json").write_text("{}")
+                with patch.object(r,"verify_case",side_effect=fake_case) as check:
+                    x=r.seal(d,"a"*40)
+                    self.assertFalse(x["gatePassed"])
+                    check.assert_not_called()
+
 if __name__=="__main__":unittest.main()

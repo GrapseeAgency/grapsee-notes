@@ -364,6 +364,45 @@ def package_attachment(d,stem,ext=None):
     require(len(hits)==1,"Actual unique package original attachment absent: "+stem)
     return bytes_file(hits[0])
 
+def pack_version(value):
+    require(isinstance(value,str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)?",value.strip()),"Actual native iOS SDK/runtime version invalid")
+    return tuple(int(x) for x in value.strip().split("."))
+
+def supported_pack_device(sdk,devices,runtimes):
+    sdk_version=pack_version(sdk)
+    device_id="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+    require(isinstance(devices,dict) and isinstance(devices.get("devicetypes"),list) and
+        len([x for x in devices["devicetypes"] if isinstance(x,dict) and x.get("name")=="iPhone 16" and x.get("identifier")==device_id])==1,
+        "Actual exact iPhone 16 device type unavailable")
+    require(isinstance(runtimes,dict) and isinstance(runtimes.get("runtimes"),list),"Actual simulator runtime inventory absent")
+    matching=[]
+    for row in runtimes["runtimes"]:
+        if not isinstance(row,dict) or row.get("isAvailable") is not True:continue
+        ident=row.get("identifier")
+        if not isinstance(ident,str) or not ident.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):continue
+        version=pack_version(row.get("version"))
+        require(ident=="com.apple.CoreSimulator.SimRuntime.iOS-"+"-".join(map(str,version)),
+            "Actual iOS runtime identifier/version mismatch")
+        if version[:2]==sdk_version[:2]:matching.append((version,ident))
+    require(matching and len({y for _,y in matching})==len(matching),"No unique actual available native iOS runtime matching selected Xcode SDK")
+    return device_id,max(matching)[1]
+
+def actual_pack_destination(text,udid,sdk):
+    same_id(udid);expected=pack_version(sdk)[:2]
+    active=False;found=[]
+    for line in text.splitlines():
+        if re.match(r"^\s*Available destinations for ",line):active=True;continue
+        if re.match(r"^\s*Ineligible destinations for ",line):active=False;continue
+        if not active:continue
+        if not re.match(r"^\s*\{",line):continue
+        tokens=dict((k.strip(),v.strip()) for k,v in re.findall(r"(?:\{|,)\s*([^,:{}]+):([^,{}]+)",line))
+        if tokens.get("id","").lower()==udid.lower():
+            require(tokens.get("platform")=="iOS Simulator" and tokens.get("name")=="iPhone 16" and
+                pack_version(tokens.get("OS"))[:2]==expected,"Actual exact package destination is not the expected supported iPhone 16")
+            found.append(tokens)
+    require(len(found)==1,"Actual unique eligible selected package destination missing")
+    return found[0]
+
 def verify_pack(root,revision,source):
     copied=obj(root/"package-copy-before.json");after=obj(root/"package-copy-after.json")
     expected={k:{"bytes":v["bytes"],"sha256":v["sha256"]} for k,v in source.items() if k=="ios/Package.swift" or k.startswith(("ios/Sources/","ios/Tests/"))}
@@ -371,7 +410,10 @@ def verify_pack(root,revision,source):
     source_starter="ios/App/PaperAssets/starter/manifest.json";test_starter="ios/Tests/NotesCoreTests/ArtworkFixture/starter/manifest.json"
     require(source[source_starter]["sha256"]==source[test_starter]["sha256"]=="09dc72b4759ecb35927261f0586a0df2b229152fc358b0161016e22308150c65","Actual fixture starter metadata differs from current authorized resource")
     g=fields(root/"simulator.txt");require(set(g)=={"device","runtime","udid","scheme"} and g["device"].endswith(".iPhone-16") and g["runtime"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-"),"Wrong actual package native simulator")
-    same_id(g["udid"]);require(any(g["udid"] in line and "iOS Simulator" in line for line in raw(root/"xcode-destinations.txt").splitlines()),"Actual native package destination missing")
+    sdk=raw(root/"iphone-sdk-version.txt")
+    device,runtime=supported_pack_device(sdk,obj(root/"device-types.json"),obj(root/"available-runtimes.json"))
+    require((g["device"],g["runtime"])==(device,runtime),"Actual package selected device/runtime differs from exact supported SDK inventory")
+    actual_pack_destination(raw(root/"xcode-destinations.txt"),g["udid"],sdk)
     require(raw(root/"cleanup-status.txt").strip()=="deleted="+g["udid"] and not any(row["udid"].lower()==g["udid"].lower() for rows in obj(root/"post-cleanup-devices.json")["devices"].values() for row in rows),"Actual selected-file Simulator cleanup missing")
     require(raw(root/"package-scheme.txt").strip()==g["scheme"] and g["scheme"] in (obj(root/"schemes.json").get("workspace") or obj(root/"schemes.json").get("project") or {}).get("schemes",[]),"Actual package scheme mismatch")
     require(raw(root/"xcode-version.txt").startswith("Xcode ") and raw(root/"iphone-sdk-version.txt").strip(),"Actual Apple SDK proof missing")

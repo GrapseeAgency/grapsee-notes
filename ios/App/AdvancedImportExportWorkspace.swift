@@ -186,7 +186,8 @@ struct AdvancedImportExportWorkspace:View{
                 }
             }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:5))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }.accessibilityIdentifier("paper-export-preview")
+        }.accessibilityElement(children:.contain)
+            .accessibilityIdentifier("paper-export-preview")
     }
     private var paperExportMetadata:String{
         if useAsset{return selectedAsset.map{assetInfo($0)} ?? "No available raster source"}

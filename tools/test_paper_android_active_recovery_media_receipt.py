@@ -124,6 +124,16 @@ class MediaReceiptTests(unittest.TestCase):
             (self.d/(stem+"-focus-dwell.json")).write_bytes(enc(dwell));(self.d/(stem+"-hierarchy.txt")).write_text(f"actual foreground package={owner}\nandroid.widget.FrameLayout null bounds=[0,0][891,1980] text=null enabled=true\n")
         (self.d/"native-stages.txt").write_text("4000 actual actual physical Back on native DocumentsUI "+self.result["actualAProvider"]+"\n14000 actual actual physical Back on native DocumentsUI "+self.result["actualBProvider"]+"\n")
         self.assertEqual(r.prove_picker_focus(self.d,self.result,h)["a"]["actualSamples"],3)
+        # The observed full-screen picker can stop its same live source
+        # Activity. Both actual stopped/paused states are valid, never a
+        # focused or resumed source, destroyed Activity, or fake owner.
+        for name in ("a-picker-documents-capture-focus.json","b-picker-documents-back-focus.json"):
+            p=self.d/name;old=json.loads(p.read_bytes());value=dict(old,actualActivityState="CREATED")
+            p.write_bytes(enc(value));self.assertEqual(r.prove_picker_focus(self.d,self.result,h)["a"]["actualSamples"],3)
+            for wrong in ("RESUMED","DESTROYED","INITIALIZED"):
+                p.write_bytes(enc(dict(value,actualActivityState=wrong)))
+                with self.assertRaisesRegex(ValueError,"paused source"):r.prove_picker_focus(self.d,self.result,h)
+            p.write_bytes(enc(value))
         q=self.d/"a-picker-documents-back-focus.txt";original=q.read_bytes();q.write_bytes(original.replace(b"mTopFocusedDisplayId=0",b"mTopFocusedDisplayId=1"));j=q.with_suffix(".json");v=json.loads(j.read_bytes());v["actualWindowDumpSHA256"]=r.digest(q.read_bytes());j.write_bytes(enc(v))
         with self.assertRaisesRegex(ValueError,"WindowManager"):r.prove_picker_focus(self.d,self.result,h)
         q.write_bytes(original);v["actualWindowDumpSHA256"]=r.digest(original);v["actualActivityFocused"]=True;j.write_bytes(enc(v))

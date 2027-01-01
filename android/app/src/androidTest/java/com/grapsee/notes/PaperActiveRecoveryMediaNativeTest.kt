@@ -223,7 +223,10 @@ class PaperActiveRecoveryMediaNativeTest {
         val dump=liveWindowDump();if(!focusedPickerDump(dump,owner))return null
         var state:Lifecycle.State?=null;var focused=true;var current:Draft?=null
         s.onActivity{a->state=a.lifecycle.currentState;focused=a.hasWindowFocus();current=ViewModelProvider(a)[NotesModel::class.java].draft}
-        if(state!=Lifecycle.State.STARTED||focused||current!=draft)return null
+        // A genuine full-screen external DocumentsUI Activity may leave
+        // its source STARTED (paused) or CREATED (stopped). Never accept a
+        // focused/resumed or destroyed source; same draft/raw/WM/AX still bind.
+        if(state !in setOf(Lifecycle.State.STARTED,Lifecycle.State.CREATED)||focused||current!=draft)return null
         val enumerated=runCatching{liveAxWindows()};val windows=enumerated.getOrElse{JSONArray()};val later=inst.uiAutomation.rootInActiveWindow?:return null
         val laterBounds=Rect();later.getBoundsInScreen(laterBounds)
         if(later.packageName?.toString()!=owner||later.windowId!=root.windowId||laterBounds!=bounds||!later.isVisibleToUser)return null

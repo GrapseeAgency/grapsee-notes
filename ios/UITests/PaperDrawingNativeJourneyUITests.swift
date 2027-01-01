@@ -132,13 +132,144 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         item.adjust(toNormalizedSliderPosition:fraction)
         wait("Actual slider did not change "+id){self.label(item) != before}
     }
+    // The actual UISlider must respond to touches in the extra physical
+    // 44pt area, not only report a padded accessibility frame. These two
+    // controls have exact externally observable integer step readouts.
+    // Keep canonical capture before this disposable draft-only interaction.
+    private func verifyOuterSliderStrip(_ app:XCUIApplication,_ id:String,original:String,suffix:String,restore:CGFloat){
+        let slider=actionable(app,id)
+        XCTAssertEqual(slider.elementType,.slider)
+        XCTAssertTrue(frameVisible(app,slider,hit:true))
+        XCTAssertGreaterThanOrEqual(slider.frame.width,43.99)
+        XCTAssertGreaterThanOrEqual(slider.frame.height,43.99)
+        func numeric(_ value:String)->Int?{
+            guard value.hasSuffix(suffix) else{return nil}
+            return Int(value.dropLast(suffix.count))
+        }
+        guard let initial=numeric(original) else{XCTFail("Invalid exact slider proof value");return}
+        XCTAssertEqual(slider.value as? String,original)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Original pending slider cannot mutate drawing history")
+        // Top strip lies outside the previous 31pt intrinsic slider centered
+        // in a 44pt row (3.5pt from the true native upper control edge).
+        slider.coordinate(withNormalizedOffset:CGVector(dx:0.30,dy:0.08)).press(forDuration:0.10,
+            thenDragTo:slider.coordinate(withNormalizedOffset:CGVector(dx:0.73,dy:0.08)))
+        wait("Actual outer slider strip did not change the real draft in the drag direction"){
+            guard let value=slider.value as? String,let changed=numeric(value) else{return false}
+            return changed>initial
+        }
+        XCTAssertTrue(frameVisible(app,slider,hit:true))
+        slider.adjust(toNormalizedSliderPosition:restore)
+        wait("Actual slider original exact discrete draft value not restored"){slider.value as? String==original}
+        XCTAssertEqual(slider.value as? String,original)
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Outer drag and exact restore cannot commit the pending drawing")
+    }
     private func toggle(_ app:XCUIApplication,_ id:String) {
         let item=actionable(app,id),before=label(item)
         item.tap()
         wait("Actual toggle did not change "+id){self.label(item) != before}
     }
+    // XCUITest descendant queries for a ScrollView can resolve a target
+    // outside that scroll in the underlying presented Home/other root. The
+    // exact foreground Drawing workspace is an actual separate AX subtree. Resolve
+    // the type/id/label/frame from ONE actual native hierarchy snapshot and
+    // check the real enclosing scroll ancestors; no synthetic viewport or
+    // exclusion of genuine nested clipping.
+    private struct NativeAXFrameNode {
+        let indent:Int
+        let type:String
+        let identifier:String?
+        let label:String?
+        let frame:CGRect
+    }
+    private static func sameNativeFrame(_ a:CGRect,_ b:CGRect)->Bool {
+        [abs(a.minX-b.minX),abs(a.minY-b.minY),abs(a.maxX-b.maxX),abs(a.maxY-b.maxY)].allSatisfy{$0<=0.51}
+    }
+    private static func nativeAXFrameContains(_ bounds:CGRect,_ target:CGRect)->Bool {
+        // Explicit edges avoid decimal-frame intersection/equality rounding
+        // in CGRect.contains; retain the existing half-point AX tolerance.
+        guard !bounds.isEmpty,!bounds.isNull,!target.isEmpty,!target.isNull,
+              [bounds.minX,bounds.minY,bounds.maxX,bounds.maxY,target.minX,target.minY,target.maxX,target.maxY].allSatisfy({$0.isFinite}) else{return false}
+        return target.minX>=bounds.minX-0.5 && target.minY>=bounds.minY-0.5 &&
+            target.maxX<=bounds.maxX+0.5 && target.maxY<=bounds.maxY+0.5
+    }
+    private static func foregroundNativeAXContains(_ snapshot:String,route:String,type:String,id:String,label:String,frame:CGRect)->Bool {
+        let lines=snapshot.components(separatedBy:"\n")
+        guard let begin=lines.firstIndex(of:"Element subtree:"),
+              let end=lines[lines.index(after:begin)...].firstIndex(of:"Path to element:") else{return false}
+        let regex=try! NSRegularExpression(pattern:#"\{\{(-?[0-9]+(?:\.[0-9]+)?),\s*(-?[0-9]+(?:\.[0-9]+)?)\},\s*\{(-?[0-9]+(?:\.[0-9]+)?),\s*(-?[0-9]+(?:\.[0-9]+)?)\}\}"#)
+        func quoted(_ field:String,in line:String)->String?{
+            guard let marker=line.range(of:", "+field+": '") else{return nil}
+            let remainder=line[marker.upperBound...]
+            if let closing=remainder.range(of:"', "){return String(remainder[..<closing.lowerBound])}
+            if remainder.last=="'"{return String(remainder.dropLast())}
+            return nil
+        }
+        var stack:[NativeAXFrameNode]=[];var routeCount=0;var targetCount=0;var contained=false
+        for line in lines[lines.index(after:begin)..<end] {
+            let indent=line.prefix(while:{$0==" "}).count
+            while let last=stack.last,last.indent>=indent{stack.removeLast()}
+            let trimmed=line.trimmingCharacters(in:.whitespaces)
+            guard let comma=trimmed.firstIndex(of:","),
+                  let match=regex.firstMatch(in:line,range:NSRange(line.startIndex...,in:line)) else{continue}
+            var coordinates:[CGFloat]=[]
+            for index in 1...4{
+                guard let range=Range(match.range(at:index),in:line),let value=Double(line[range]),value.isFinite else{return false}
+                coordinates.append(CGFloat(value))
+            }
+            let node=NativeAXFrameNode(indent:indent,type:String(trimmed[..<comma]),identifier:quoted("identifier",in:line),label:quoted("label",in:line),
+                frame:CGRect(x:coordinates[0],y:coordinates[1],width:coordinates[2],height:coordinates[3]))
+            if node.identifier==route{routeCount += 1}
+            if node.type==type,node.identifier==id,(node.label ?? "")==label,sameNativeFrame(node.frame,frame),
+               let owner=stack.last(where:{$0.identifier==route}){
+                targetCount += 1
+                let ancestors=stack.filter{$0.type=="ScrollView" || $0.identifier==route}
+                contained=nativeAXFrameContains(owner.frame,node.frame) &&
+                    ancestors.allSatisfy{nativeAXFrameContains($0.frame,node.frame)}
+            }
+            stack.append(node)
+        }
+        return routeCount==1 && targetCount==1 && contained
+    }
+    private func foregroundDrawingEvidenceRoute()->String? {
+        switch scene {
+        case "11.03":return "advanced-workspace-brush-library"
+        case "11.04":return "advanced-workspace-brush-editor"
+        case "11.07":return "advanced-workspace-colour-studio"
+        case "11.14":return "advanced-workspace-materials"
+        case "11.20":return "advanced-workspace-presets"
+        case "11.08":return "advanced-workspace-shapes"
+        case "11.09":return "advanced-workspace-vector-paths"
+        case "11.10":return "advanced-workspace-transform"
+        case "11.11":return "advanced-workspace-guides"
+        case "11.12":return "advanced-workspace-canvas-paper"
+        default:return nil
+        }
+    }
+    private func nativeAXType(_ item:XCUIElement)->String?{
+        switch item.elementType{
+        case .button:return "Button"
+        case .other:return "Other"
+        case .staticText:return "StaticText"
+        case .textField:return "TextField"
+        case .textView:return "TextView"
+        case .slider:return "Slider"
+        case .image:return "Image"
+        case .scrollView:return "ScrollView"
+        default:return nil
+        }
+    }
     private func frameVisible(_ app:XCUIApplication,_ item:XCUIElement,hit:Bool)->Bool {
-        guard item.exists,!item.frame.isEmpty,!item.frame.isNull,app.frame.insetBy(dx:-0.5,dy:-0.5).contains(item.frame) else{return false}
+        guard item.exists,!item.frame.isEmpty,!item.frame.isNull else{return false}
+        if let route=foregroundDrawingEvidenceRoute(){
+            guard app.state == .runningForeground,let type=nativeAXType(item) else{return false}
+            let frame=item.frame,id=item.identifier,label=item.label
+            guard Self.nativeAXFrameContains(app.frame,frame),
+                  Self.foregroundNativeAXContains(app.debugDescription,route:route,type:type,id:id,label:label,frame:frame),
+                  item.exists,item.identifier==id,item.label==label,nativeAXType(item)==type,
+                  Self.sameNativeFrame(item.frame,frame) else{return false}
+            return !hit || item.isHittable
+        }
+        guard app.frame.insetBy(dx:-0.5,dy:-0.5).contains(item.frame) else{return false}
         // A partly clipped item can be hittable. The genuine scroll ancestor
         // must also contain its full native accessibility frame.
         for scroll in app.scrollViews.allElementsBoundByIndex {
@@ -451,6 +582,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         }
         XCTAssertEqual(objectCount(app),1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
         capture(app,marker:"paper-transform-transform-mode",controls:["paper-advanced-tool-pointer","paper-transform-transform-mode","paper-transform-scale","advanced-transform-rotation","paper-transform-snap-centre","advanced-transform-apply"],content:["drawing-canvas"],selected:["paper-advanced-tool-pointer"])
+        verifyOuterSliderStrip(app,"advanced-transform-rotation",original:"0°",suffix:"°",restore:0.5)
         slide(app,"paper-transform-scale",to:0.58)
         tap(app,"advanced-transform-apply");undo(app)
         XCTAssertEqual(objectCount(app),1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
@@ -644,6 +776,7 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
     func testPaper1111Guides() {
         let app=open("11.11",page:"guides")
         capture(app,marker:"paper-guides-perspective-kind",controls:["paper-guides-perspective-kind","advanced-guides-opacity","advanced-guides-snap-guide","advanced-guides-horizon","paper-guides-apply"],content:["drawing-canvas"])
+        verifyOuterSliderStrip(app,"advanced-guides-opacity",original:"40%",suffix:"%",restore:0.4)
         slide(app,"advanced-guides-opacity",to:0.42)
         tap(app,"paper-guides-apply");undo(app)
         proof(app,"Actual perspective guide opacity changed then Set guides and Undo.",ids:["advanced-guides-opacity","advanced-canvas-redo","drawing-canvas"])
@@ -725,13 +858,36 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         if !lock.isSelected{tap(app,"advanced-paper-lock-ratio")}
         XCTAssertTrue(lock.isSelected)
         XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Navigating actual settings and lock must not mutate")
-        capture(app,marker:"advanced-paper-size-preset",controls:["advanced-paper-size-preset","advanced-paper-lock-ratio","advanced-paper-resolution-list","advanced-paper-transparent","advanced-paper-dimensions-apply"],content:["advanced-paper-width","advanced-paper-height","paper-canvas-width-readout","paper-canvas-height-readout","paper-canvas-surface-name"])
+        capture(app,marker:"advanced-paper-size-preset",controls:["advanced-paper-size-preset","advanced-paper-width","advanced-paper-height","advanced-paper-lock-ratio","advanced-paper-resolution-list","advanced-paper-transparent","advanced-paper-dimensions-apply"],content:["paper-canvas-width-readout","paper-canvas-height-readout","paper-canvas-surface-name"])
         XCTAssertTrue(label(width).contains("2400"))
         XCTAssertTrue(label(height).contains("1600"))
         XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled,"Fresh document must have no resize history")
         if !lock.isSelected{tap(app,"advanced-paper-lock-ratio")}
         XCTAssertTrue(lock.isSelected)
-        width.tap()
+        // Hit the enlarged actual outer portion of each native numeric
+        // TextField (not its prior tiny intrinsic text frame), exercise the
+        // real numberPad and linked dimension draft, then restore height.
+        func editOuter(_ field:XCUIElement,_ id:String,_ value:String){
+            XCTAssertEqual(field.elementType,.textField)
+            hitTarget(app,id);XCTAssertTrue(frameVisible(app,field,hit:true))
+            field.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.1)).tap()
+            wait("Actual numeric field outer hit did not open its keyboard"){app.keyboards.firstMatch.exists && self.el(app,"paper-dimension-keyboard-done").exists}
+            let old=field.value as? String ?? ""
+            XCTAssertFalse(old.isEmpty);field.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+value)
+            wait("Actual outer-hit numeric field did not accept exact draft"){(field.value as? String)==value}
+            tap(app,"paper-dimension-keyboard-done")
+            wait("Actual numeric Done must dismiss keyboard"){!app.keyboards.firstMatch.exists}
+        }
+        editOuter(height,"advanced-paper-height","1200")
+        wait("Actual linked Height draft must update Width without Resize"){(width.value as? String)=="1800" && (height.value as? String)=="1200"}
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        editOuter(height,"advanced-paper-height","1600")
+        wait("Actual Height restore must retain exact original Width and Height"){(width.value as? String)=="2400" && (height.value as? String)=="1600"}
+        XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
+        XCTAssertEqual(width.elementType,.textField)
+        hitTarget(app,"advanced-paper-width");XCTAssertTrue(frameVisible(app,width,hit:true))
+        width.coordinate(withNormalizedOffset:CGVector(dx:0.9,dy:0.1)).tap()
+        wait("Actual Width outer hit did not open numeric keyboard"){app.keyboards.firstMatch.exists && self.el(app,"paper-dimension-keyboard-done").exists}
         let old=width.value as? String ?? ""
         width.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count)+"1800")
         tap(app,"paper-dimension-keyboard-done")
@@ -945,8 +1101,50 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
             reenterStatic(app,page:"effects",marker:exposure)
         }
         actualFrame(2,1);XCTAssertFalse(el(app,"advanced-canvas-undo").isEnabled)
-        func expand(){if !el(app,cropID).exists{tap(app,more)};hitTarget(app,cropID)}
-        func openCrop(){expand();tap(app,cropID);XCTAssertTrue(el(app,sourceID).waitForExistence(timeout:25))}
+        // This supplemental journey may scroll the real Effects inspector.
+        // The native original Crop row was below its own physical viewport;
+        // an underlying Home scroll is not its ancestor. Never scroll to
+        // manufacture the canonical Effects capture.
+        func actualEffectsControl(_ id:String)->XCUIElement{
+            let item=el(app,id),scroll=el(app,"advanced-effects-inspector")
+            XCTAssertTrue(item.waitForExistence(timeout:20))
+            func ready()->Bool{
+                let expectedLabel=id==more ? "More image tools":"Crop image"
+                guard item.exists,item.elementType == .button,item.identifier==id,item.label==expectedLabel,
+                      item.isEnabled,item.isHittable,scroll.exists,scroll.isHittable else{return false}
+                let frame=item.frame
+                guard frame.width>=43.99,frame.height>=43.99,
+                      Self.nativeAXFrameContains(scroll.frame,frame),
+                      Self.foregroundNativeAXContains(app.debugDescription,route:"advanced-workspace-effects",type:"Button",
+                        id:id,label:expectedLabel,frame:frame) else{return false}
+                return item.exists && item.identifier==id && item.label==expectedLabel && item.isEnabled && item.isHittable &&
+                    Self.sameNativeFrame(item.frame,frame) && Self.nativeAXFrameContains(scroll.frame,frame)
+            }
+            for _ in 0..<6{
+                if ready(){break}
+                XCTAssertTrue(scroll.exists&&scroll.isHittable,"Actual Effects inspector must own the reveal")
+                if item.frame.minY<scroll.frame.minY{scroll.swipeDown()}else{scroll.swipeUp()}
+            }
+            XCTAssertTrue(ready(),"Real full44 Effects control must be inside its actual inspector: "+id)
+            hitTarget(app,id)
+            return item
+        }
+        func expand()->XCUIElement{
+            let header=el(app,more)
+            XCTAssertTrue(header.waitForExistence(timeout:20))
+            let state=header.value as? String
+            XCTAssertTrue(state=="Expanded" || state=="Collapsed","Actual native Effects disclosure state")
+            if state=="Collapsed"{
+                let actual=actualEffectsControl(more)
+                XCTAssertEqual(actual.value as? String,"Collapsed")
+                actual.tap()
+                wait("Actual Effects disclosure did not expand"){(header.value as? String)=="Expanded"}
+            }
+            XCTAssertEqual(header.value as? String,"Expanded")
+            // Offscreen/uncomposed children do not imply a closed disclosure.
+            return actualEffectsControl(cropID)
+        }
+        func openCrop(){expand().tap();XCTAssertTrue(el(app,sourceID).waitForExistence(timeout:25))}
         func source(_ name:String,_ w:Int,_ h:Int){
             hitTarget(app,sourceID)
             if !label(el(app,sourceID)).contains(name){choose(app,sourceID,name)}
@@ -1255,6 +1453,179 @@ final class PaperDrawingNativeJourneyUITests:XCTestCase {
         XCTAssertFalse(expectedDigits.isEmpty)
         XCTAssertTrue(label(actual).filter(\.isNumber).contains(expectedDigits),"Applied preset size not present on actual drawing")
         proof(app,"Real named Botanical ink preset chosen, size adjusted/applied, actual portrait drawing's brush size retained.",ids:["drawing-brush-size","drawing-canvas"])
+    }
+
+    // Noncanonical, fresh disposable 11.20 fixture. This exercises actual
+    // current owner/decisions and saves only the synthetic drawing; the
+    // original canonical capture and existing native I journey stay intact.
+    func testPaperDrawingPresetPendingOwnerSafety()throws{
+        let app=open("11.20",page:"presets"),marker="paper-preset-inspector"
+        let names=["Botanical ink","Pencil study","Felt lettering","Dry charcoal"]
+        let sizeID="advanced-preset-slider-size",opacityID="advanced-preset-slider-opacity",sourceID="paper-preset-brush"
+        func cardQuery(_ name:String)->XCUIElementQuery{
+            app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS[c] %@","advanced-preset-card-",name))
+        }
+        // Match the known original, not a newly created similarly named copy.
+        func card(_ name:String)->XCUIElement{
+            let q=cardQuery(name).matching(NSPredicate(format:"NOT(label CONTAINS[c] %@)"," copy"))
+            wait("Actual unique original saved preset "+name){q.count==1 && q.firstMatch.exists}
+            XCTAssertEqual(q.count,1);return q.firstMatch
+        }
+        let originals=names.map{card($0).identifier};XCTAssertEqual(Set(originals).count,names.count)
+        func select(_ index:Int){
+            let item=actionable(app,originals[index]);hitTarget(app,originals[index]);item.tap()
+            wait("Actual exact current selected preset "+names[index]){item.isSelected && originals.enumerated().allSatisfy{i,id in i==index || !self.el(app,id).isSelected}}
+        }
+        func value(_ id:String)->String{let item=el(app,id);XCTAssertTrue(item.exists);return item.value as? String ?? ""}
+        func exactPixels(_ text:String)->Int?{
+            for suffix in [" pixels"," px"] where text.hasSuffix(suffix){
+                let number=String(text.dropLast(suffix.count))
+                if !number.isEmpty,number.utf8.allSatisfy({(48...57).contains($0)}),let n=Int(number),n>0,String(n)==number{return n}
+            }
+            return nil
+        }
+        func current(_ index:Int,_ expectedSize:String,_ expectedOpacity:String?=nil,_ expectedSource:String?=nil){
+            wait("Actual pending or saved values of "+names[index]){
+                self.el(app,originals[index]).isSelected && value(sizeID)==expectedSize &&
+                    (expectedOpacity.map{value(opacityID)==$0} ?? true) && (expectedSource.map{self.label(self.el(app,sourceID)).contains($0)} ?? true)
+            }
+        }
+        var decisionNumber=0
+        func decision(_ choice:String,after action:()->Void){
+            action()
+            let title=app.staticTexts.matching(NSPredicate(format:"label == %@","Discard unapplied preset changes?")).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout:20),"Actual dirty preset decision absent")
+            let stay=app.buttons.matching(NSPredicate(format:"label == %@","Stay here")),discard=app.buttons.matching(NSPredicate(format:"label == %@","Discard preview"))
+            wait("Actual unique native Stay and Discard"){
+                stay.count==1 && discard.count==1 && stay.firstMatch.isHittable && discard.firstMatch.isHittable && stay.firstMatch.isEnabled && discard.firstMatch.isEnabled
+            }
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format:"label == %@","Apply & continue")).count,0,"Pending preset must never implicitly Apply while leaving")
+            for actual in [stay.firstMatch,discard.firstMatch]{
+                XCTAssertTrue(frameVisible(app,actual,hit:true),"Actual current native decision must be fully visible")
+                XCTAssertGreaterThanOrEqual(actual.frame.width,43.99);XCTAssertGreaterThanOrEqual(actual.frame.height,43.99)
+            }
+            decisionNumber+=1
+            let prefix="diagnostic-paper-drawing-preset-owner-decision-"+String(decisionNumber)
+            let pixels=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+            pixels.name=prefix;pixels.lifetime = .keepAlways;add(pixels)
+            let hierarchy=XCTAttachment(string:"NONCANONICAL actual preset decision \(decisionNumber) choose \(choice)\n"+app.debugDescription)
+            hierarchy.name=prefix+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+            (choice=="Stay" ? stay.firstMatch:discard.firstMatch).tap()
+            wait("Actual dirty preset decision closed"){!title.exists}
+        }
+        func stage(_ name:String,extra:[String:String]=[:])throws{
+            XCTAssertEqual(app.state,.runningForeground)
+            let prefix="diagnostic-paper-drawing-preset-owner-"+name
+            let screenshot=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+            screenshot.name=prefix;screenshot.lifetime = .keepAlways;add(screenshot)
+            let hierarchy=XCTAttachment(string:"NONCANONICAL actual preset owner "+name+"\n"+app.debugDescription)
+            hierarchy.name=prefix+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+            let fields=try JSONSerialization.data(withJSONObject:["stage":name,"originalCardIDs":originals,"actual":extra],options:[.sortedKeys])
+            let proof=XCTAttachment(data:fields,uniformTypeIdentifier:"public.json");proof.name=prefix+"-state";proof.lifetime = .keepAlways;add(proof)
+        }
+        // Current original saved card has actual fixture size5, opacity90%.
+        select(0);current(0,"5 px","90%")
+        let baseSource=label(el(app,sourceID));XCTAssertFalse(baseSource.isEmpty)
+        try stage("original",extra:["size":value(sizeID),"opacity":value(opacityID),"source":baseSource])
+        choose(app,sourceID,"Mechanical Pencil")
+        slide(app,sizeID,to:0.24)
+        let pendingSize=value(sizeID),pendingOpacity=value(opacityID)
+        XCTAssertNotEqual(pendingSize,"5 px");XCTAssertTrue(label(el(app,sourceID)).contains("Mechanical Pencil"))
+        decision("Stay"){tap(app,originals[1])};current(0,pendingSize,pendingOpacity,"Mechanical Pencil")
+        XCTAssertFalse(el(app,originals[1]).isSelected)
+        try stage("dirty-stayed",extra:["size":pendingSize,"opacity":pendingOpacity,"source":label(el(app,sourceID))])
+        decision("Discard"){tap(app,originals[1])};current(1,"4 px","100%")
+        try stage("discard-selected-other",extra:["size":value(sizeID),"opacity":value(opacityID)])
+        select(0);current(0,"5 px","90%",baseSource)
+        try stage("original-after-discard",extra:["size":value(sizeID),"opacity":value(opacityID)])
+        // Real explicit Save as new: current pending candidate becomes only
+        // one new disposable saved profile, the original remains unchanged.
+        choose(app,sourceID,"Mechanical Pencil");slide(app,sizeID,to:0.18)
+        let copiedSize=value(sizeID),copiedOpacity=value(opacityID)
+        hitTarget(app,"paper-preset-save-as");tap(app,"paper-preset-save-as")
+        let nameField=actionable(app,"advanced-preset-name")
+        XCTAssertEqual(nameField.value as? String,"Botanical ink copy")
+        hitTarget(app,"advanced-preset-create-confirm");tap(app,"advanced-preset-create-confirm")
+        let copied=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS[c] %@","advanced-preset-card-","Botanical ink copy"))
+        // The fifth genuine card may be a lazy row in a shorter landscape.
+        // Use only its real existing gallery scroll, never an injected query.
+        let gallery=app.scrollViews.allElementsBoundByIndex.first(where:{scroll in
+            scroll.isHittable && originals.contains(where:{scroll.descendants(matching:.any).matching(identifier:$0).firstMatch.exists})
+        })
+        for _ in 0..<6 where !copied.firstMatch.exists || !copied.firstMatch.isHittable{
+            guard let gallery,gallery.exists,gallery.isHittable else{break}
+            gallery.swipeUp()
+        }
+        wait("One actual disposable saved preset"){copied.count==1 && copied.firstMatch.exists}
+        let copyID=copied.firstMatch.identifier;XCTAssertFalse(originals.contains(copyID));XCTAssertTrue(copyID.hasPrefix("advanced-preset-card-"))
+        tap(app,copyID)
+        wait("Actual saved copied source and sizing"){value(sizeID)==copiedSize && value(opacityID)==copiedOpacity && self.label(self.el(app,sourceID)).contains("Mechanical Pencil")}
+        try stage("new-exact-copy",extra:["copyID":copyID,"size":copiedSize,"opacity":copiedOpacity])
+        select(0);current(0,"5 px","90%",baseSource)
+        // Request Delete for the disposable copy while a different record B
+        // owns a real pending draft. Stay cannot remove, then Discard permits
+        // only the exact original menu target and its explicit confirmation.
+        select(1);slide(app,sizeID,to:0.29);let bPending=value(sizeID)
+        let copyMenu="paper-preset-menu-"+String(copyID.dropFirst("advanced-preset-card-".count))
+        func requestDelete(){
+            tap(app,copyMenu)
+            let remove=app.buttons.matching(NSPredicate(format:"label == %@","Delete"))
+            wait("Actual exact disposable preset menu Delete"){remove.count==1 && remove.firstMatch.isHittable && remove.firstMatch.isEnabled}
+            remove.firstMatch.tap()
+        }
+        decision("Stay",after:requestDelete);current(1,bPending)
+        XCTAssertTrue(el(app,copyID).exists)
+        try stage("delete-stayed",extra:["copyID":copyID,"pendingB":bPending])
+        decision("Discard",after:requestDelete)
+        wait("Actual exact disposable Delete confirmation"){self.el(app,"advanced-preset-delete-confirm").exists && self.el(app,copyID).isSelected}
+        hitTarget(app,"advanced-preset-delete-cancel");tap(app,"advanced-preset-delete-cancel");XCTAssertTrue(el(app,copyID).exists)
+        requestDelete();wait("Actual current Delete confirmation"){self.el(app,"advanced-preset-delete-confirm").exists && self.el(app,copyID).isSelected}
+        hitTarget(app,"advanced-preset-delete-confirm");tap(app,"advanced-preset-delete-confirm")
+        // Deleting the real last row may leave a scroll offset. Return to
+        // the existing gallery top using a genuine scroll before checking
+        // all four unmodified original native identities.
+        for _ in 0..<5 where !originals.allSatisfy({self.el(app,$0).exists}){
+            guard let gallery,gallery.exists,gallery.isHittable else{break}
+            gallery.swipeDown()
+        }
+        wait("Exact disposable saved preset removed, originals retained"){
+            !self.el(app,copyID).exists && originals.allSatisfy{self.el(app,$0).exists}
+        }
+        try stage("exact-copy-deleted",extra:["copyID":copyID])
+        select(1);current(1,"4 px","100%")
+        // Capture genuinely active portrait tool before testing dirty route
+        // guards. Discard or Stay must not implicitly change that tool.
+        portraitFromStatic(app,back:"paper-advanced-back")
+        let liveBefore=value("drawing-brush-size");XCTAssertFalse(liveBefore.isEmpty)
+        reenterStatic(app,page:"presets",marker:marker);select(0);current(0,"5 px","90%",baseSource)
+        slide(app,sizeID,to:0.33);let routePending=value(sizeID)
+        decision("Stay"){tap(app,"paper-advanced-back")};current(0,routePending)
+        try stage("header-stayed",extra:["size":routePending,"liveBefore":liveBefore])
+        decision("Discard"){tap(app,"paper-advanced-tool-pointer")}
+        wait("Actual Canvas route restored without applying draft",timeout:30){app.frame.width<app.frame.height && self.el(app,"paper-drawing-canvas-page").exists}
+        XCTAssertEqual(value("drawing-brush-size"),liveBefore)
+        try stage("canvas-discarded",extra:["liveBefore":liveBefore,"liveAfter":value("drawing-brush-size")])
+        // Real explicit Use, with selected source and sizing, changes the
+        // active actual portrait brush only now; actual save/reopen follows.
+        reenterStatic(app,page:"presets",marker:marker);select(0);current(0,"5 px","90%",baseSource)
+        choose(app,sourceID,"Mechanical Pencil");slide(app,sizeID,to:0.23)
+        let applied=value(sizeID),appliedSource=label(el(app,sourceID));hitTarget(app,"advanced-preset-apply");tap(app,"advanced-preset-apply")
+        portraitFromStatic(app,back:"paper-advanced-back")
+        let liveAfter=value("drawing-brush-size")
+        let expected=try XCTUnwrap(exactPixels(applied)),observed=try XCTUnwrap(exactPixels(liveAfter))
+        XCTAssertEqual(observed,expected,"Actual portrait brush must match the exact applied native pixel readout")
+        XCTAssertNotEqual(observed,try XCTUnwrap(exactPixels(liveBefore)))
+        let title=titleUnsavedStatic(app)
+        try stage("actual-used",extra:["expectedSize":applied,"liveSize":liveAfter,"title":title,"source":appliedSource])
+        tap(app,"drawing-save")
+        reopenSavedStatic(app,title:title,page:"presets",marker:marker)
+        XCTAssertTrue(originals.allSatisfy{self.el(app,$0).exists});XCTAssertFalse(el(app,copyID).exists)
+        select(0);current(0,"5 px","90%",baseSource);select(1);current(1,"4 px","100%")
+        try stage("saved-originals-retained",extra:["copyID":copyID,"title":title,"expectedSize":applied])
+        portraitFromStatic(app,back:"paper-advanced-back")
+        XCTAssertEqual(value("drawing-brush-size"),liveAfter)
+        try stage("reopened-actual-tool",extra:["copyID":copyID,"title":title,"liveSize":value("drawing-brush-size"),"expectedSize":applied])
+        proof(app,"Actual pending preset Stay/Discard, explicit new copy then exact disposable deletion, preserved originals, explicit source Use, actual saved/reopened drawing brush. Noncanonical.",ids:["drawing-brush-size","drawing-canvas"])
     }
 
     // Separate real compact OS enlarged-text journey. No canonical

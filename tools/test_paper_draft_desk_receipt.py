@@ -76,6 +76,34 @@ class DeskReceiptTests(unittest.TestCase):
         with patch("paper_draft_desk_observer.command",return_value=SimpleNamespace(stdout=raw)):
             self.assertEqual(process_iphone("synthetic"),(123,["123\t0\tUIKitApplication:com.grapsee.notes[abc][rb-legacy]"]))
 
+    def test_initial_iphone_container_timeout_only_exact_read_two_retries(self):
+        import subprocess
+        import paper_draft_desk_observer as o
+        guest="ABCDEF01-0000-4000-8000-000000000001"
+        cmd=["xcrun","simctl","get_app_container",guest,o.PKG,"data"]
+        timeout=lambda:subprocess.TimeoutExpired(cmd,45)
+        observation=({"draft":None,"media":None,"notebook":b"synthetic only"},12,[],False)
+        probe=o.InitialIPhoneContainerProbe()
+        with patch.object(o,"snapshot",side_effect=[timeout(),None,timeout(),observation]) as mocked, patch("sys.stderr") as diagnostics:
+            self.assertIs(probe.read(guest),o.INITIAL_CONTAINER_RETRY)
+            self.assertIsNone(probe.read(guest))
+            self.assertIs(probe.read(guest),o.INITIAL_CONTAINER_RETRY)
+            self.assertEqual(probe.read(guest),observation)
+            self.assertEqual(probe.timeouts,2)
+            self.assertEqual(mocked.call_count,4)
+            self.assertTrue(all(call.args==("iphone",guest) and call.kwargs=={"iphone_container_timeout":45} for call in mocked.call_args_list))
+            self.assertTrue(diagnostics.write.called)
+        with patch.object(o,"snapshot",side_effect=timeout()), patch("sys.stderr"):
+            with self.assertRaises(subprocess.TimeoutExpired):probe.read(guest)
+        with patch.object(o,"snapshot",side_effect=subprocess.TimeoutExpired(["xcrun","simctl","spawn",guest,"launchctl","list"],10)):
+            with self.assertRaises(subprocess.TimeoutExpired):o.InitialIPhoneContainerProbe().read(guest)
+        with patch.object(o,"command",side_effect=subprocess.TimeoutExpired(cmd,10)) as called:
+            with self.assertRaises(subprocess.TimeoutExpired):o.snapshot("iphone",guest)
+            called.assert_called_once_with(cmd,timeout=10,allow_failure=True)
+        with patch.object(o,"command",side_effect=timeout()) as called:
+            with self.assertRaises(subprocess.TimeoutExpired):o.snapshot("iphone",guest,iphone_container_timeout=45)
+            called.assert_called_once_with(cmd,timeout=45,allow_failure=True)
+
     def test_android_real_shell_quoting_local_fixture_only(self):
         # Execute the exact generated final remote sh -c argument locally on
         # only our synthetic temporary leaf. This is not an adb/device test.

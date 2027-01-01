@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Independent native supplemental receipt helpers; no canonical credit.
 
-The existing first-scope artwork verifier remains unmodified. A future
+The existing first-scope artwork verifier remains unmodified. The separate
 explicit supplemental runner must supply the same actual build/guest/result
 evidence plus the separately scoped read-only observer and original XCUI
 attachments. This file cannot substitute for an actual Xcode execution.
 """
 from __future__ import annotations
-import json,re
+import argparse,hashlib,json,re
 from pathlib import Path
 from paper_iphone_assets_receipt import (NOTE,OWNER,FOLDER,COVER,capture,cover_bytes,committed_art,
-    fixture_book,keyed,original_note_unchanged,originals_unchanged,prove_process,verify_result,has)
+    fixture_book,keyed,original_note_unchanged,originals_unchanged,prove_process,verify_result,has,verify_source,verify_iphone_build,TOOL)
 from paper_draft_desk_receipt import require,bytes_file,obj,raw,fields,HEX,same_id,digest,actual_notes,attachment
 from paper_d_offline_smoke_receipt import strict_json
 
@@ -201,6 +201,12 @@ def extra_guest(directory,label,build):
     require(raw(directory/"content-size.txt").strip() and fields(directory/"instrument-request.txt")==dict(method=METHODS[case],theme=theme,case=case),
             "Actual exact native method or content size missing")
     verify_result(directory,OWNER,METHODS[case],g["udid"])
+    result=directory/"Native.xcresult"
+    require(result.is_dir() and not result.is_symlink(),"Actual supplemental result bundle missing")
+    members=list(result.rglob("*"))
+    require(members and any(p.is_file() for p in members) and
+            all(not p.is_symlink() and (p.is_file() or p.is_dir()) for p in members),
+            "Unsafe or empty actual supplemental result bundle")
     require(obj(directory/"code-before.json")==obj(directory/"code-after.json")==build["code"] and
       obj(directory/"artwork-before.json")==obj(directory/"artwork-after.json")==build["artwork"],"Actual same native code/art changed")
     return g
@@ -258,3 +264,59 @@ def verify_case(directory,label,build):
     for value in captures.values():value.pop("hierarchy");value.pop("facts")
     return dict(passed=True,guest=g,case=case,canonicalCaptures=0,captures=captures,initialSHA256=ordered[0],finalSHA256=m["finalSHA256"],
                 proofSHA256=digest(bytes_file(proof)),**details)
+
+
+LABELS=tuple(f"{theme}-{case}" for theme in ("Light","Dark") for case in METHODS)
+
+def verify_extra_build(root,revision,source):
+    required={"tools/paper_iphone_artwork_extra_observer.py","tools/paper_iphone_artwork_extra_receipt.py",
+              "tools/test_paper_iphone_artwork_extra_receipt.py","tools/paper-iphone-artwork-extra-case.sh"}
+    require(required.issubset(source),"Actual supplemental source and strict verifier missing")
+    build=verify_iphone_build(root,revision)
+    artwork=obj(root/"build-artwork.json")
+    expected={k.removeprefix("ios/App/PaperAssets/"):{"bytes":v["bytes"],"sha256":v["sha256"]}
+              for k,v in source.items() if k.startswith("ios/App/PaperAssets/")}
+    require(len(artwork)==84 and artwork==expected==obj(root/"artwork-after-fixture.json"),
+            "Actual original bundled artwork source/build mismatch")
+    build["artwork"]=artwork
+    fixture=obj(root/"test-only-media-proof.json")
+    expected=obj(TOOL/"paper-batch-c-fixture-manifest.json")["files"]
+    require(fixture=={Path(row["path"]).name:{"bytes":row["bytes"],"sha256":row["sha256"]} for row in expected}
+            and obj(root/"code-before-fixture.json")==obj(root/"code-after-fixture.json")==build["code"],
+            "Actual fixture/code identity differs")
+    return build
+
+def seal(root,revision):
+    errors=[];source=None;build=None;cases={}
+    try:
+        source=verify_source(root,revision)
+        require(obj(root/"source-manifest-after-cases.json")==obj(root/"source-manifest-before.json"),
+                "Actual source changed or unavailable after native journeys")
+        build=verify_extra_build(root,revision,source)
+    except Exception as e:errors.append("source/build: "+str(e))
+    for label in LABELS:
+        try:
+            require(source is not None and build is not None,"Actual complete source/build proof unavailable")
+            cases[label]=verify_case(root/"raw"/label,label,build)
+        except Exception as e:cases[label]={"passed":False,"error":str(e)};errors.append(label+": "+str(e))
+    guests=[c["guest"]["udid"] for c in cases.values() if c["passed"]]
+    if len(guests)!=len(set(guests)):errors.append("Actual guest reused")
+    files={}
+    for p in sorted(root.rglob("*")):
+        if p.is_symlink() or (not p.is_file() and not p.is_dir()):errors.append("Unsafe actual evidence member "+str(p.relative_to(root)))
+        elif p.is_file() and p.name!="receipt.json":
+            h=hashlib.sha256()
+            with p.open("rb") as f:
+                for data in iter(lambda:f.read(1024*1024),b""):h.update(data)
+            files[p.relative_to(root).as_posix()]=h.hexdigest()
+    return dict(format=1,revision=revision,partition="extra-ui",gatePassed=not errors,noncanonical=True,
+                canonicalFrames=0,physicalDevice=False,filesPickerSelection=False,hostBuild=build,
+                actualSourceCount=len(source) if source is not None else None,cases=cases,errors=errors,rawFileSHA256=files)
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument("--evidence",type=Path,required=True);p.add_argument("--revision",required=True)
+    a=p.parse_args();r=seal(a.evidence,a.revision)
+    (a.evidence/"receipt.json").write_text(json.dumps(r,indent=2,sort_keys=True)+"\n")
+    print(json.dumps({"gatePassed":r["gatePassed"],"errors":r["errors"]}));return 0 if r["gatePassed"] else 1
+
+if __name__=="__main__":raise SystemExit(main())

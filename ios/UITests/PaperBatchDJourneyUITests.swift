@@ -833,6 +833,161 @@ final class PaperBatchDJourneyUITests:XCTestCase {
         journalStage("phase2","reopened-B")
     }
 
+    // Separate noncanonical D fixture only. No user files, cloud provider,
+    // fake document picker, or test-only production readback instrumentation.
+    private func backupEventually(_ text:String,timeout:TimeInterval=25,_ check:@escaping()->Bool){
+        let e=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in check()}),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[e],timeout:timeout),.completed,text);XCTAssertTrue(check(),text)
+    }
+    private func backupStage(_ key:String,facts:[String:String]=[:])throws{
+        XCTAssertEqual(app.state,.runningForeground)
+        let prefix="diagnostic-paper-notebook-backup-"+key
+        let screenshot=XCTAttachment(data:XCUIScreen.main.screenshot().pngRepresentation,uniformTypeIdentifier:"public.png")
+        screenshot.name=prefix;screenshot.lifetime = .keepAlways;add(screenshot)
+        let hierarchy=XCTAttachment(string:"NONCANONICAL actual notebook backup "+key+"\n"+app.debugDescription)
+        hierarchy.name=prefix+"-hierarchy";hierarchy.lifetime = .keepAlways;add(hierarchy)
+        let data=try JSONSerialization.data(withJSONObject:["stage":key,"observed":facts],options:[.sortedKeys])
+        let receipt=XCTAttachment(data:data,uniformTypeIdentifier:"public.json");receipt.name=prefix+"-state";receipt.lifetime = .keepAlways;add(receipt)
+    }
+    private func openActualBackup(){
+        action("more-tab");action("paper-more-settings");wait("paper-settings")
+        action("paper-settings-backup")
+        backupEventually("Actual Backup sheet and export action are foreground"){
+            self.app.state == .runningForeground && self.app.staticTexts["Backup"].exists &&
+                self.el("paper-backup-export").exists && self.el("paper-backup-export").isHittable && self.el("paper-backup-export").isEnabled &&
+                !self.el("paper-settings-backup").isHittable
+        }
+        target("paper-backup-export");XCTAssertFalse(el("paper-backup-receipt").exists)
+    }
+    private func closeActualBackup(){
+        let q=app.buttons.matching(identifier:"paper-page-back")
+        backupEventually("Actual unique foreground Backup Back"){
+            q.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.count==1 && self.el("paper-backup-export").isHittable
+        }
+        let back=q.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.first!
+        XCTAssertTrue(full(back));XCTAssertGreaterThanOrEqual(back.frame.width,43.99);XCTAssertGreaterThanOrEqual(back.frame.height,43.99);back.tap()
+        backupEventually("Actual Settings owner resumed"){self.el("paper-settings-backup").isHittable && !self.el("paper-backup-export").exists}
+    }
+    private func reopenActualBackup(){
+        action("paper-settings-backup")
+        backupEventually("Actual fresh Backup owner without stale receipt"){
+            self.app.staticTexts["Backup"].exists && self.el("paper-backup-export").isHittable && self.el("paper-backup-export").isEnabled && !self.el("paper-backup-receipt").exists
+        }
+        target("paper-backup-export")
+    }
+    private func actualBackupPickerCancel()->XCUIElement{
+        let q=app.buttons.matching(NSPredicate(format:"label == %@","Cancel"))
+        backupEventually("Actual unique system Files Cancel covering backup",timeout:40){
+            q.allElementsBoundByIndex.filter{$0.isEnabled && $0.isHittable}.count==1 && !self.el("paper-backup-export").isHittable
+        }
+        let c=q.allElementsBoundByIndex.filter{$0.isEnabled && $0.isHittable}.first!
+        XCTAssertTrue(full(c));XCTAssertGreaterThanOrEqual(c.frame.width,43.99);XCTAssertGreaterThanOrEqual(c.frame.height,43.99)
+        return c
+    }
+    private func actualBackupReceipt(_ labels:Set<String>)->String{
+        let item=el("paper-backup-receipt")
+        backupEventually("Actual current immutable export result",timeout:50){
+            item.exists && labels.contains(item.label) && self.el("paper-backup-export").isHittable && self.el("paper-backup-export").isEnabled && !self.el("paper-backup-progress").exists
+        }
+        XCTAssertTrue(full(item,hit:false));return item.label
+    }
+    func testActualNotebookBackupCancelAndReopen()throws{
+        diagnosticScreen="notebook-backup-cancel"
+        openActualBackup();try backupStage("cancel-initial")
+        action("paper-backup-export");let cancel=actualBackupPickerCancel();try backupStage("cancel-native-picker")
+        cancel.tap()
+        let expected="Export canceled. The original notebook was not changed by this operation."
+        let receipt=actualBackupReceipt([expected]);try backupStage("cancel-native-receipt",facts:["receipt":receipt])
+        closeActualBackup();reopenActualBackup();try backupStage("cancel-fresh-reopened")
+        action("paper-backup-export");let second=actualBackupPickerCancel();try backupStage("cancel-second-picker")
+        second.tap();let secondReceipt=actualBackupReceipt([expected]);try backupStage("cancel-second-receipt",facts:["receipt":secondReceipt])
+        closeActualBackup()
+        proof("notebook-backup-cancel-functional","Genuine native Files exporter canceled twice with fresh Backup sheet owner and actual Cancel receipt. No provider selected or saved copy claimed. Independent original synthetic notebook bytes required.")
+    }
+    private func actualBackupLocalRow()->XCUIElement?{
+        // Only the affirmative real local provider row. No iCloud Drive,
+        // external provider, heuristic coordinate or file-system injection.
+        let title="On My iPhone",predicate=NSPredicate(format:"label == %@",title)
+        // Some native providers expose the title on a real cell's child
+        // rather than on the cell itself. Keep the actual unique native row
+        // owner and reject any distinct unrelated hit region.
+        func ownsTitle(_ item:XCUIElement)->Bool{
+            item.label==title || item.staticTexts.matching(predicate).count==1
+        }
+        let cells=app.cells.allElementsBoundByIndex.filter{$0.isEnabled && $0.isHittable && ownsTitle($0)}
+        let buttons=app.buttons.allElementsBoundByIndex.filter{$0.isEnabled && $0.isHittable && ownsTitle($0)}
+        if cells.count==1 && buttons.allSatisfy({cells[0].frame.contains($0.frame)}){return cells[0]}
+        if cells.isEmpty && buttons.count==1{return buttons[0]}
+        return nil
+    }
+    func testActualNotebookBackupLocalProviderSave()throws{
+        diagnosticScreen="notebook-backup-local-provider"
+        openActualBackup();action("paper-backup-export");_ = actualBackupPickerCancel()
+        // The OS may initially show Browse, Recents or another provider.
+        // Navigate only the real affirmative Browse/On My iPhone location.
+        let browse=app.buttons.matching(NSPredicate(format:"label == %@","Browse"))
+        if actualBackupLocalRow()==nil{
+            let entries=browse.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}
+            if entries.count==1{entries[0].tap()}
+        }
+        let deadline=Date().addingTimeInterval(20)
+        repeat{if actualBackupLocalRow() != nil{break};RunLoop.current.run(until:Date().addingTimeInterval(0.3))}while Date()<deadline
+        guard let local=actualBackupLocalRow() else{
+            try backupStage("local-provider-unavailable",facts:["availability":"No unique actionable On My iPhone location in actual native picker; no file saved."])
+            actualBackupPickerCancel().tap()
+            _=actualBackupReceipt(["Export canceled. The original notebook was not changed by this operation."])
+            XCTFail("Actual local Files provider unavailable; no local Save claimed.");return
+        }
+        XCTAssertTrue(full(local));XCTAssertGreaterThanOrEqual(local.frame.width,43.99);XCTAssertGreaterThanOrEqual(local.frame.height,43.99)
+        let chosenTitle=local.label=="On My iPhone" ? local.label:local.staticTexts.matching(NSPredicate(format:"label == %@","On My iPhone")).firstMatch.label
+        XCTAssertEqual(chosenTitle,"On My iPhone")
+        try backupStage("local-provider-choice",facts:["provider":chosenTitle]);local.tap()
+        let nav=app.navigationBars.matching(NSPredicate(format:"identifier == %@ OR label == %@","On My iPhone","On My iPhone"))
+        backupEventually("Actual selected local On My iPhone location"){
+            nav.count==1 && nav.firstMatch.exists && !self.el("paper-backup-export").isHittable
+        }
+        let save=app.buttons.matching(NSPredicate(format:"label == %@","Save"))
+        let names=["Grapsee-notebook","Grapsee-notebook.json"]
+        backupEventually("Actual selected local provider, Save and intended notebook filename"){
+            nav.count==1 && nav.firstMatch.exists && save.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.count==1 &&
+            (self.app.textFields.allElementsBoundByIndex.contains{field in names.contains(field.value as? String ?? "")} || names.contains(where:{self.app.staticTexts[$0].exists}))
+        }
+        let actualSave=save.allElementsBoundByIndex.filter{$0.isHittable && $0.isEnabled}.first!
+        XCTAssertTrue(full(actualSave));XCTAssertGreaterThanOrEqual(actualSave.frame.width,43.99);XCTAssertGreaterThanOrEqual(actualSave.frame.height,43.99)
+        let fieldName=app.textFields.allElementsBoundByIndex.compactMap{$0.value as? String}.first(where:{names.contains($0)})
+        let shownName=fieldName ?? names.first(where:{app.staticTexts[$0].exists})
+        XCTAssertNotNil(shownName)
+        try backupStage("local-provider-before-save",facts:["provider":"On My iPhone","filename":try XCTUnwrap(shownName)])
+        XCTAssertEqual(nav.count,1);XCTAssertTrue(nav.firstMatch.exists && actualSave.isHittable && actualSave.isEnabled)
+        actualSave.tap()
+        // A collision is never replaced automatically, even on the fresh
+        // disposable device. Only a real new local Save can be credited.
+        let replace=app.buttons.matching(NSPredicate(format:"label == %@","Replace"))
+        let receipt=el("paper-backup-receipt")
+        let terminal=XCTNSPredicateExpectation(predicate:NSPredicate(block:{_,_ in
+            (receipt.exists && self.el("paper-backup-export").isEnabled && self.el("paper-backup-export").isHittable) || replace.firstMatch.isHittable
+        }),object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[terminal],timeout:55),.completed)
+        if replace.firstMatch.isHittable{
+            try backupStage("local-provider-collision",facts:["availability":"Actual native file collision; not replaced."])
+            // Cancel only the actual current collision alert, not a generic
+            // background Files button; if ambiguous leave everything alone.
+            let alerts=app.alerts.allElementsBoundByIndex.filter{alert in alert.exists && alert.buttons.matching(NSPredicate(format:"label == %@","Replace")).firstMatch.isHittable}
+            if alerts.count==1{
+                let cancel=alerts[0].buttons.matching(NSPredicate(format:"label == %@","Cancel"))
+                if cancel.count==1 && cancel.firstMatch.isHittable && cancel.firstMatch.isEnabled{cancel.firstMatch.tap()}
+            }
+            XCTFail("Existing output was not replaced; no new local provider Save claimed.");return
+        }
+        let verified="Notebook copy saved and verified. The exported bytes match the prepared saved notebook exactly."
+        let unavailable="The provider reported that the copy was saved, but its contents could not be verified. The original notebook was not changed by this operation."
+        let result=actualBackupReceipt([verified,unavailable])
+        try backupStage("local-provider-result",facts:["receipt":result,"appReadbackVerified":result==verified ? "true":"false","providerReportedSaved":"true"])
+        closeActualBackup();reopenActualBackup();try backupStage("local-provider-fresh-reopen")
+        closeActualBackup()
+        proof("notebook-backup-local-provider-functional","Actual explicit local On My iPhone Save, truthful app provider result and readback status; independent original notebook unchanged required. No independent external file bytes asserted without returned authorized URL access.")
+    }
+
     func testNativePaperSettingsJourney(){
         action("more-tab");capture("20");action("paper-more-settings");wait("paper-settings");capture("21")
         action("paper-settings-appearance");wait("paper-appearance")

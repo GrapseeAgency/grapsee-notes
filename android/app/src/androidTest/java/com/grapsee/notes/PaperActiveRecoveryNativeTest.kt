@@ -21,6 +21,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.security.MessageDigest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -70,9 +72,14 @@ internal fun actualRecoveryPreActionReadProof(model:NotesModel,expected:ActiveDr
  * intentionally killed by the host while the actual Activity is stopped and
  * the latest durable private checkpoint is independently observable. A normal
  * phase-one JUnit return cannot be considered success. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class,ExperimentalCoroutinesApi::class)
 class PaperActiveRecoveryNativeTest {
-    @get:Rule val screen=createEmptyComposeRule()
+    // Compose 1.7.6's default UnconfinedTestDispatcher can run the real
+    // asynchronous Draft Desk metric continuation on its worker, recursively
+    // invoking measureAndLayoutForTest during a native traversal. Queue it in
+    // this test environment; MainTestClock drives the scheduler on the UI
+    // thread. No production dispatcher, app state, touch or assertion changes.
+    @get:Rule val screen=createEmptyComposeRule(effectContext=StandardTestDispatcher())
     private val inst=InstrumentationRegistry.getInstrumentation()
     private val ctx get()=inst.targetContext
     private val dir get()=File(requireNotNull(ctx.getExternalFilesDir(null)),"paper-active-recovery-native")
@@ -149,6 +156,61 @@ class PaperActiveRecoveryNativeTest {
         screen.waitUntil(30000){runCatching{node(tag).assertTextEquals(value);true}.getOrDefault(false)}
         if(!shown(tag)||!full(tag))node(tag).performScrollTo()
         await(tag);node(tag).assertTextEquals(value);assertTrue(full(tag))
+    }
+    /** Before examining the Desk semantics, wait for its actual current
+     * immutable read and active recovery owner, the focused live native
+     * foreground, and unchanged independent private bytes. No model method is
+     * invoked and no extra UI action or retry is performed. */
+    private fun awaitCurrentDesk(s:ActivityScenario<NotesActivity>,wanted:ActiveDraftRecovery?,expectedBook:ByteArray,
+        expectedJournal:ByteArray?,name:String){
+        data class Desk(val owner:Any,val read:DraftDeskRead.Ready,val active:ActiveRecoveryRead)
+        var previous:Desk?=null;var rootWindow:Int?=null;var stableSince=0L;var samples=0
+        fun live():Desk?=model(s){m->
+            val owner=m.homeDeleteRouteOwner
+            val ready=m.paperDraftDeskReadFor(owner) as? DraftDeskRead.Ready
+            val active=m.activeRecoveryRead
+            val recoveryMatches=if(wanted==null)active==ActiveRecoveryRead.Missing else
+                (active as? ActiveRecoveryRead.Available)?.let{it.record==wanted&&it.canResume}==true
+            if(m.expandedDestination==ExpandedDestination.DraftDesk&&m.readable&&!m.busy&&!m.saveRequested&&
+                m.draft==null&&!m.showRecoveryPrompt&&m.activeRecoveryPrompt==null&&ready!=null&&
+                ready.observation.canStartNew&&m.paperDraftDeskActionsEnabled(owner)&&recoveryMatches)Desk(owner,ready,active) else null
+        }
+        fun exactRaw():Boolean=notebook.isFile&&notebook.readBytes().contentEquals(expectedBook)&&
+            (if(expectedJournal==null)!journal.exists() else journal.isFile&&journal.readBytes().contentEquals(expectedJournal))&&
+            !explicit.exists()&&!media.exists()
+        fun same(a:Desk?,b:Desk?):Boolean=a!=null&&b!=null&&a.owner===b.owner&&a.read===b.read&&a.active===b.active
+        screen.waitUntil(30000){
+            val shown=live()
+            var focused=false;s.onActivity{a->focused=a.lifecycle.currentState==Lifecycle.State.RESUMED&&a.hasWindowFocus()}
+            val root=inst.uiAutomation.rootInActiveWindow;val bounds=Rect();root?.getBoundsInScreen(bounds)
+            val foreground=focused&&root!=null&&root.packageName?.toString()==ctx.packageName&&root.isVisibleToUser&&
+                bounds==Rect(0,0,891,1980)&&!actualImeInsets(s)
+            val now=SystemClock.uptimeMillis()
+            if(shown==null||!foreground||!exactRaw()){
+                previous=null;rootWindow=null;stableSince=0L;samples=0;false
+            }else{
+                val windowId=requireNotNull(root).windowId
+                if(!same(previous,shown)||rootWindow!=windowId){
+                    previous=shown;rootWindow=windowId;stableSince=now;samples=1
+                }else samples++
+                now-stableSince>=500&&samples>=2
+            }
+        }
+        val ready=requireNotNull(previous);assertTrue(same(ready,live()));assertTrue(exactRaw())
+        val root=requireNotNull(inst.uiAutomation.rootInActiveWindow);assertEquals(rootWindow,root.windowId)
+        val bounds=Rect();root.getBoundsInScreen(bounds);assertEquals(Rect(0,0,891,1980),bounds)
+        assertEquals(ctx.packageName,root.packageName?.toString());assertTrue(root.isVisibleToUser)
+        var focused=false;s.onActivity{a->focused=a.lifecycle.currentState==Lifecycle.State.RESUMED&&a.hasWindowFocus()}
+        assertTrue(focused&&!actualImeInsets(s));assertTrue(same(ready,live()));assertTrue(exactRaw())
+        // Read-only readiness diagnostic; existing exact semantic targets,
+        // actual frame-commit captures and full persistence proof still follow.
+        File(dir,"$name.json").writeText(JSONObject().put("actualRoute","DraftDesk")
+            .put("actualCurrentOwnerAndRead",true).put("actualActivityResumedAndFocused",focused)
+            .put("actualRootWindowId",root.windowId).put("actualRootPackage",root.packageName?.toString())
+            .put("actualRootBounds",org.json.JSONArray(listOf(bounds.left,bounds.top,bounds.right,bounds.bottom)))
+            .put("actualSamples",samples).put("actualStableMillis",SystemClock.uptimeMillis()-stableSince)
+            .put("actualJournalSHA256",expectedJournal?.let(::sha)?:JSONObject.NULL)
+            .put("actualNotebookSHA256",sha(expectedBook)).put("actualNoOtherCheckpoint",true).toString())
     }
     private fun actualBook()=Notebook(notebook.toPath()).snapshot()
     private fun actualJournal()=ActiveDraftRecoveryStore(journal.toPath()).load()
@@ -376,6 +438,7 @@ class PaperActiveRecoveryNativeTest {
             File(dir,"phase2-journal-after-B.json").writeBytes(journal.readBytes())
             stage("actual B separately saved while exact earlier A journal and original note unchanged")
             await("home-new-note");tap("tab-more");tap("paper-more-draft-desk");await("paper-draft-desk")
+            awaitCurrentDesk(s,interrupted,bRaw,originalJournal,"phase2-desk-recovery-ready")
             exactText("paper-draft-desk-active-title",interruptedTitle)
             val metrics=draftDeskMetrics(interrupted.draft)
             exactText("paper-draft-desk-active-words","${metrics.words} words")
@@ -415,9 +478,10 @@ class PaperActiveRecoveryNativeTest {
             assertEquals(afterB.revisions.size+1,final.revisions.size)
             assertTrue(final.revisions.any{it.note==original})
             assertFalse(journal.exists());noOtherCheckpoint()
-            await("paper-draft-desk");target("paper-draft-desk-new");absent("paper-draft-desk-active-title");absent("paper-draft-desk-active-review")
-            capture(s,"phase2-actual-saved-empty-desk")
             val finalRaw=notebook.readBytes()
+            await("paper-draft-desk");awaitCurrentDesk(s,null,finalRaw,null,"phase2-desk-empty-ready")
+            target("paper-draft-desk-new");absent("paper-draft-desk-active-title");absent("paper-draft-desk-active-review")
+            capture(s,"phase2-actual-saved-empty-desk");assertArrayEquals(finalRaw,notebook.readBytes())
             File(dir,"phase2-notebook-final.json").writeBytes(finalRaw)
             File(dir,"phase2-result.json").writeText(JSONObject().put("priorPid",prior.getInt("pid")).put("pid",pid)
                 .put("noteId",saved.id).put("draftId",resumed.draftId).put("bNoteId",b.id).put("bDraftId",bDraft.draftId)

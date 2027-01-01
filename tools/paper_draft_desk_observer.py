@@ -49,8 +49,8 @@ def read_android_path(guest,path):
 
 def read_android(guest,name):return read_android_path(guest,"files/"+name)
 
-def ios_container(guest):
-    result=command(["xcrun","simctl","get_app_container",guest,PKG,"data"],allow_failure=True)
+def ios_container(guest,timeout=10):
+    result=command(["xcrun","simctl","get_app_container",guest,PKG,"data"],timeout=timeout,allow_failure=True)
     if result.returncode:return None
     path=Path(result.stdout.decode("utf-8").strip())
     # Only the exact path returned for the exact owned simulator. Do not
@@ -111,14 +111,32 @@ def process_iphone(guest):
     if len(live)>1:raise RuntimeError("Ambiguous actual app process")
     return (live[0][0] if live else None,[x[1] for x in matching])
 
-def snapshot(platform,guest):
-    container=ios_container(guest) if platform=="iphone" else True
+def snapshot(platform,guest,iphone_container_timeout=10):
+    container=ios_container(guest,timeout=iphone_container_timeout) if platform=="iphone" else True
     if platform=="iphone" and container is None:return None
     def read(name):
         return read_android(guest,name) if platform=="android" else read_iphone(container,name)
     leaves={key:read(name) for key,name in NAMES[platform].items()}
     pid,process_rows=process_iphone(guest) if platform=="iphone" else (None,[])
     return leaves,pid,process_rows,preview_pref(platform,guest,container)
+
+# A genuine Apple simulator startup may briefly hold the simctl service
+# while xcodebuild begins the native test. The old official Desk runs both
+# lost the entire independent observer at the first 10s container command.
+# Retry ONLY that exact initial read-only command. A timeout is never absence,
+# no sample/hash is manufactured, and the aggregate budget is two retries.
+INITIAL_CONTAINER_RETRY=object()
+class InitialIPhoneContainerProbe:
+    def __init__(self):self.timeouts=0
+    def read(self,guest):
+        try:return snapshot("iphone",guest,iphone_container_timeout=45)
+        except subprocess.TimeoutExpired as e:
+            if e.cmd!=["xcrun","simctl","get_app_container",guest,PKG,"data"] or e.timeout!=45:raise
+            self.timeouts+=1
+            print(f"Actual initial owned iPhone container read timed out: attempt {self.timeouts}/3 after 45 seconds; no observation recorded.",file=sys.stderr,flush=True)
+            if self.timeouts>=3:raise
+            return INITIAL_CONTAINER_RETRY
+
 
 def info(data):return None if data is None else hashlib.sha256(data).hexdigest()
 
@@ -149,10 +167,12 @@ def main():
             raise ValueError("Disposable Android app was not empty")
         return
     deadline=time.monotonic()+2400
-    seen=False;prior=None
+    seen=False;prior=None;initial_probe=InitialIPhoneContainerProbe()
     with (directory/"host-observations.jsonl").open("x") as stream:
         while time.monotonic()<deadline and not (directory/"observer-stop").exists():
-            snap=snapshot(platform,guest)
+            snap=initial_probe.read(guest) if platform=="iphone" and not seen else snapshot(platform,guest)
+            if snap is INITIAL_CONTAINER_RETRY:
+                time.sleep(1);continue
             if snap is None:
                 if seen:raise RuntimeError("Actual installed private app container disappeared")
                 time.sleep(1);continue

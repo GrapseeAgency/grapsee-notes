@@ -2796,7 +2796,7 @@ struct ReferenceNoteEditor: View {
         guard let caret=draft.enterChecklistProse(id,selection:selection) else{return false}
         focusChecklist(caret);return true
     }
-    private func proseRow(_ block:EditorBlock,identifier:String,_ u:CGFloat)->some View{
+    private func proseRow(_ block:EditorBlock,identifier:String,_ u:CGFloat,compactMixedSpacing:Bool=false)->some View{
         // Real prose belongs at its source position, including below tasks
         // after an empty checkbox is exited. No aggregated intro projection
         // can silently move these paragraphs back above task rows.
@@ -2818,7 +2818,8 @@ struct ReferenceNoteEditor: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-        }.padding(.vertical,paperEditor ? 2:(identifier=="checklist-intro" ? 12*u:4*u))
+        }.padding(.top,paperEditor ? 2:(identifier=="checklist-intro" ? 12*u:4*u))
+            .padding(.bottom,paperEditor ? (compactMixedSpacing ? 0:2):(identifier=="checklist-intro" ? 12*u:4*u))
     }
     private func applyPaperTaskAction(_ request:EditorTaskActionRequest){
         var updated=draft
@@ -2863,7 +2864,7 @@ struct ReferenceNoteEditor: View {
             paperTaskConfirmation.invalidate();paperClearCompleted=false;confirmDeleteTask=false
         }
     }
-    private func taskRow(_ task:EditorTask,source:NSRange,list:[EditorTask],_ u:CGFloat)->some View {
+    private func taskRow(_ task:EditorTask,source:NSRange,list:[EditorTask],_ u:CGFloat,compactMixedSpacing:Bool=false)->some View {
         let taskSource=EditorTaskActionSource(draft)
         return VStack(spacing:paperEditor ? 0:5*u) {
             HStack(alignment:.top,spacing:paperEditor ? 3:25*u) {
@@ -2892,7 +2893,7 @@ struct ReferenceNoteEditor: View {
             }
             if paperEditor{Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.leading,44)}
             else if !dark {Rectangle().fill(gold.opacity(0.16)).frame(height:0.7).padding(.leading,77*u)}
-        }.padding(.vertical,paperEditor ? 1.5:10*u)
+        }.padding(.vertical,paperEditor ? (compactMixedSpacing ? 0:1.5):10*u)
         .onDrop(of:[taskDragType],isTargeted:nil){providers in
             guard let item=providers.first else{return false}
             if paperEditor{return acceptPaperTaskDrop(item,task:task,source:taskSource)}
@@ -3775,16 +3776,16 @@ extension ReferenceNoteEditor{
         let day=formatter.string(from:date);formatter.dateFormat="";formatter.dateStyle = .none;formatter.timeStyle = .short
         return day+"   ·   "+formatter.string(from:date)
     }
-    private func paperMixedWriting(_ u:CGFloat)->some View{
+    private func paperMixedWriting(_ u:CGFloat,compactSpacing:Bool)->some View{
         let projection=projectedBlocks
-        return LazyVStack(alignment:.leading,spacing:3){
+        return LazyVStack(alignment:.leading,spacing:compactSpacing ? 0:3){
             ForEach(projection.blocks){block in
                 if let checked=block.checked{
-                    taskRow(EditorTask(id:block.id,text:block.text,checked:checked),source:block.textRange,list:projection.tasks,u)
+                    taskRow(EditorTask(id:block.id,text:block.text,checked:checked),source:block.textRange,list:projection.tasks,u,compactMixedSpacing:compactSpacing)
                         .id("checklist-task-"+String(block.id))
                 }else{
                     let identifier=proseIdentifier(block.id,in:projection.blocks)
-                    proseRow(block,identifier:identifier,u).id(identifier)
+                    proseRow(block,identifier:identifier,u,compactMixedSpacing:compactSpacing).id(identifier)
                 }
             }
             paperEditorButton("Plus","Add checklist item","checklist-add"){appendTaskAndFocus()}
@@ -3815,7 +3816,11 @@ extension ReferenceNoteEditor{
         }.buttonStyle(.plain).background(paperPalette.background)
     }
     private func paperPopulatedWritingPage(_ size:CGSize,_ u:CGFloat)->some View{
-        VStack(spacing:0){
+        // Ordinary short mixed writing can reduce only noninteractive
+        // between-row whitespace. Keep the real blank/prose fields,
+        // 44pt task controls and scroll even when more content cannot fit.
+        let compactMixedSpacing=checklist && size.height>=500 && size.height<790 && dynamicType <= .large && !commandOpen
+        return VStack(spacing:0){
             paperEditorHeader
             if size.height>220{paperPopulatedFolderLine.padding(.top,6)}
             if saving || mediaBusy || recoveryStatusText != nil{saveStatusLine.padding(.horizontal,22)}
@@ -3826,7 +3831,7 @@ extension ReferenceNoteEditor{
                         paperEditorText(paperDocumentDate(draft.updatedAt),12.8,color:paperPalette.secondary).padding(.top,3)
                         paperPopulatedTags.padding(.top,13)
                         Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.bottom,19)
-                        if checklist{paperMixedWriting(u)}
+                        if checklist{paperMixedWriting(u,compactSpacing:compactMixedSpacing)}
                         else{noteWriting(u,max(220,size.height-(commandOpen ? 460:340))).id("note-body")}
                         paperStickerEditorRegion
                         attachmentList(u).padding(.top,14)
@@ -4641,6 +4646,32 @@ private struct PaperStickerPickerThumbnail:View{
         image=result?.image;failed=result==nil
     }
 }
+// One real presented catalogue owns each asynchronously requested read.
+private struct PaperAssetReadKey:Hashable,Sendable {
+    let presentation:UUID
+    let request:UUID
+    func mayStart(current:Self,active:Bool,loading:Bool,blocked:Bool,cancelled:Bool)->Bool{
+        self==current && active && loading && !blocked && !cancelled
+    }
+    func mayPublish(current:Self,token:UUID,owner:UUID,active:Bool,cancelled:Bool)->Bool{
+        self==current && token==owner && active && !cancelled
+    }
+}
+private struct PaperAssetManagerOwner:Equatable,Sendable {
+    let id:UUID
+    let presentation:UUID
+    func isCurrent(id:UUID?,presentation:UUID,active:Bool)->Bool{
+        self.id==id && self.presentation==presentation && active
+    }
+}
+private struct PaperAssetManagerRequest {
+    let owner:PaperAssetManagerOwner
+    let store:PaperAssetCatalogStore
+    init(presentation:UUID,store:PaperAssetCatalogStore){
+        owner=PaperAssetManagerOwner(id:UUID(),presentation:presentation);self.store=store
+    }
+}
+
 private struct PaperNoteStickerPicker:View{
     let close:()->Void
     /// Nil means actual accepted insertion; an error retains the complete
@@ -4654,6 +4685,9 @@ private struct PaperNoteStickerPicker:View{
     @State private var category:String?
     @State private var selectedEntry:PaperAssetEntry?
     @State private var showPacks=false
+    @State private var managerRequest:PaperAssetManagerRequest?
+    @State private var presentationID=UUID()
+    @State private var refreshID=UUID()
     @State private var focused=false
     @State private var loading=true
     @State private var busyID:String?
@@ -4661,6 +4695,7 @@ private struct PaperNoteStickerPicker:View{
     @State private var owner=UUID()
     @State private var active=false
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var readKey:PaperAssetReadKey{.init(presentation:presentationID,request:refreshID)}
     private var categories:[String]{
         Array(Set(snapshot?.search(role:"sticker").map(\.category) ?? [])).sorted()
     }
@@ -4668,15 +4703,19 @@ private struct PaperNoteStickerPicker:View{
         snapshot?.search(query,role:"sticker",category:category) ?? []
     }
     var body:some View{
-        VStack(spacing:0){
+        let rendered=readKey,renderedOwner=owner
+        return VStack(spacing:0){
             HStack{
-                Button{active=false;owner=UUID();close()}label:{
+                Button{
+                    guard active,rendered.presentation==presentationID,managerRequest==nil else{return}
+                    endPresentation();close()
+                }label:{
                     GrapseePaperIcon(name:"X",size:22,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("Cancel sticker selection").accessibilityIdentifier("paper-sticker-picker-close")
                 Spacer()
                 PaperCopy(value:"Stickers",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button{Task{@MainActor in await refresh()}}label:{
+                Button{requestRefresh(rendered,renderedOwner)}label:{
                     GrapseePaperIcon(name:"RotateCw",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.disabled(loading || busyID != nil).accessibilityLabel("Refresh installed stickers")
                     .accessibilityIdentifier("paper-sticker-picker-refresh")
@@ -4698,7 +4737,7 @@ private struct PaperNoteStickerPicker:View{
                     }
                 }
                 Button{
-                    selectedEntry=nil;focused=false;showPacks=true
+                    openPacks(rendered,renderedOwner)
                 }label:{
                     HStack{
                         GrapseePaperIcon(name:"FolderPlus",size:18,color:p.action)
@@ -4706,7 +4745,7 @@ private struct PaperNoteStickerPicker:View{
                         Spacer()
                         GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
                     }.frame(minHeight:44).contentShape(Rectangle())
-                }.disabled(store==nil || loading || busyID != nil).accessibilityIdentifier("paper-sticker-manage-packs")
+                }.disabled(store==nil || loading || busyID != nil || managerRequest != nil).accessibilityIdentifier("paper-sticker-manage-packs")
                 if let snapshot{
                     PaperCopy(value:"\(entries.count) of \(snapshot.search(role:"sticker").count) installed stickers",size:12.8,color:p.secondary)
                         .accessibilityIdentifier("paper-sticker-picker-count")
@@ -4723,7 +4762,7 @@ private struct PaperNoteStickerPicker:View{
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:12),count:typeSize.isAccessibilitySize ? 1:2),spacing:16){
                         ForEach(entries){entry in
                             PaperStickerPickerThumbnail(entry:entry,store:store,enabled:busyID==nil,selected:selectedEntry==entry){
-                                guard active,busyID==nil,self.store===store,entries.contains(entry) else{return}
+                                guard active,readKey==rendered,owner==renderedOwner,busyID==nil,managerRequest==nil,self.store===store,entries.contains(entry) else{return}
                                 selectedEntry=entry;focused=false;error=nil
                             }
                         }
@@ -4737,51 +4776,96 @@ private struct PaperNoteStickerPicker:View{
             insertAction.padding(.horizontal,22).padding(.vertical,8)
         }.background(p.background.ignoresSafeArea()).foregroundStyle(p.text).buttonStyle(.plain)
             .accessibilityElement(children:.contain).accessibilityIdentifier("paper-sticker-picker")
-            .onAppear{active=true}
+            .onAppear{beginPresentation()}
             .onChange(of:query){_ in selectedEntry=nil}
             .onChange(of:category){_ in selectedEntry=nil}
-            .task{await refresh()}
-            .sheet(isPresented:$showPacks,onDismiss:{Task{@MainActor in await refresh()}}){
-                if let store{PaperAssetPackManager(store:store,close:{showPacks=false})}
+            .task(id:rendered){await refresh(rendered)}
+            .sheet(isPresented:$showPacks){
+                if let request=managerRequest{
+                    PaperAssetPackManager(store:request.store,close:{closePacks(request)})
+                        .id(request.owner.id)
+                }
             }
-            .onDisappear{active=false;owner=UUID();selectedEntry=nil}
+            .onChange(of:showPacks){visible in
+                if !visible,let request=managerRequest{finishPacks(request)}
+            }
+            .onDisappear{endPresentation()}
     }
     private var insertAction:some View{
-        let entry=selectedEntry,source=store
+        let entry=selectedEntry,source=store,key=readKey,renderedOwner=owner
         return Button{
-            guard let entry,let source,selectedEntry==entry,self.store===source,entries.contains(entry) else{return}
+            guard active,readKey==key,owner==renderedOwner,managerRequest==nil,let entry,let source,selectedEntry==entry,self.store===source,entries.contains(entry) else{return}
             insert(entry,source:source)
         }label:{
             PaperCopy(value:"Insert sticker",size:15,bold:true,color:p.onPrimary)
                 .frame(maxWidth:.infinity,minHeight:49)
                 .background(p.primaryFill.opacity(entry==nil ? 0.4:1),in:RoundedRectangle(cornerRadius:14))
                 .contentShape(Rectangle())
-        }.disabled(entry==nil || source==nil || loading || busyID != nil)
+        }.disabled(entry==nil || source==nil || loading || busyID != nil || managerRequest != nil)
             .accessibilityLabel("Insert sticker").accessibilityValue(entry?.title ?? "No sticker selected")
             .accessibilityIdentifier("paper-sticker-picker-insert")
     }
     private func categoryButton(_ title:String,value:String?)->some View{
-        Button{if category != value{category=value;selectedEntry=nil};focused=false}label:{
+        let key=readKey,renderedOwner=owner
+        return Button{
+            guard active,key==readKey,renderedOwner==owner,!loading,busyID==nil,managerRequest==nil else{return}
+            if category != value{category=value;selectedEntry=nil};focused=false
+        }label:{
             PaperCopy(value:title,size:13,bold:category==value,color:category==value ? p.action:p.text)
                 .padding(.horizontal,12).frame(minWidth:44,minHeight:44)
                 .background(category==value ? p.tint:p.fill,in:Capsule()).contentShape(Rectangle())
-        }.disabled(busyID != nil).accessibilityIdentifier("paper-sticker-category-"+(value ?? "all"))
+        }.disabled(loading || busyID != nil || managerRequest != nil).accessibilityIdentifier("paper-sticker-category-"+(value ?? "all"))
             .accessibilityAddTraits(category==value ? .isSelected:[])
     }
-    @MainActor private func refresh()async{
-        guard busyID==nil else{return}
-        let token=UUID();owner=token;loading=true;error=nil;selectedEntry=nil
+    @MainActor private func beginPresentation(){
+        guard !active else{return}
+        active=true;presentationID=UUID();busyID=nil
+        managerRequest=nil;showPacks=false;scheduleRead()
+    }
+    @MainActor private func endPresentation(){
+        active=false;presentationID=UUID();refreshID=UUID();owner=UUID()
+        selectedEntry=nil;busyID=nil;managerRequest=nil;showPacks=false;loading=true;snapshot=nil;store=nil
+    }
+    @MainActor private func scheduleRead(){
+        refreshID=UUID();owner=UUID();loading=true;error=nil;selectedEntry=nil;snapshot=nil;store=nil
+    }
+    @MainActor private func requestRefresh(_ key:PaperAssetReadKey,_ renderedOwner:UUID){
+        guard active,key==readKey,renderedOwner==owner,!loading,busyID==nil,managerRequest==nil else{return}
+        scheduleRead()
+    }
+    @MainActor private func openPacks(_ key:PaperAssetReadKey,_ renderedOwner:UUID){
+        guard active,key==readKey,renderedOwner==owner,!loading,busyID==nil,managerRequest==nil,let store else{return}
+        selectedEntry=nil;focused=false
+        managerRequest=PaperAssetManagerRequest(presentation:presentationID,store:store);showPacks=true
+    }
+    private func currentPacks(_ request:PaperAssetManagerRequest)->Bool{
+        request.owner.isCurrent(id:managerRequest?.owner.id,presentation:presentationID,active:active)
+    }
+    private func closePacks(_ request:PaperAssetManagerRequest){
+        guard currentPacks(request) else{return}
+        showPacks=false
+    }
+    private func finishPacks(_ request:PaperAssetManagerRequest){
+        // Only the current real sheet's transition to not-presented can
+        // request a new read. A delayed earlier onDismiss task is not used.
+        guard !showPacks,currentPacks(request) else{return}
+        managerRequest=nil;scheduleRead()
+    }
+    @MainActor private func refresh(_ key:PaperAssetReadKey)async{
+        guard key.mayStart(current:readKey,active:active,loading:loading,
+                           blocked:(busyID != nil || managerRequest != nil),cancelled:Task.isCancelled) else{return}
+        let token=UUID();owner=token
         let worker=Task.detached(priority:.userInitiated){()->(PaperAssetCatalogStore,PaperAssetCatalogSnapshot) in
             let store=try PaperAssetCatalogStore.open()
             return (store,try store.snapshot())
         }
         do{
             let (source,current)=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
-            guard active,owner==token,!Task.isCancelled else{return}
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             store=source;snapshot=current;loading=false
             if let category,!categories.contains(category){self.category=nil}
         }catch{
-            guard active,owner==token,!Task.isCancelled else{return}
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             snapshot=nil;store=nil;loading=false;self.error="Installed stickers could not be read safely. Your note is unchanged."
         }
     }
@@ -4821,6 +4905,8 @@ struct PaperAssetPackManager:View{
     @State private var busy=false
     @State private var active=false
     @State private var owner=UUID()
+    @State private var presentationID=UUID()
+    @State private var refreshID=UUID()
     @State private var message:String?
     private struct Removal:Identifiable{
         let id:UUID
@@ -4828,16 +4914,21 @@ struct PaperAssetPackManager:View{
     }
     @State private var removal:Removal?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var readKey:PaperAssetReadKey{.init(presentation:presentationID,request:refreshID)}
     var body:some View{
-        VStack(spacing:0){
+        let rendered=readKey,renderedOwner=owner
+        return VStack(spacing:0){
             HStack{
-                Button(action:close){
+                Button{
+                    guard active,rendered.presentation==presentationID,!busy,importRequest==nil else{return}
+                    endPresentation();close()
+                }label:{
                     GrapseePaperIcon(name:"X",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.disabled(busy).accessibilityLabel("Close artwork packs").accessibilityIdentifier("paper-packs-close")
                 Spacer()
                 PaperCopy(value:"Artwork packs",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button{Task{@MainActor in await refresh()}}label:{
+                Button{requestRefresh(rendered,renderedOwner)}label:{
                     GrapseePaperIcon(name:"RotateCw",size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.disabled(busy || loading).accessibilityLabel("Refresh packs").accessibilityIdentifier("paper-packs-refresh")
             }.padding(.horizontal,8)
@@ -4846,7 +4937,7 @@ struct PaperAssetPackManager:View{
                     PaperCopy(value:"Install an artwork pack from a local file. Existing saved stickers, covers and folders keep their embedded artwork.",size:14,color:p.secondary)
                         .fixedSize(horizontal:false,vertical:true)
                     Button{
-                        guard active,!busy,!loading,importRequest==nil else{return}
+                        guard active,readKey==rendered,owner==renderedOwner,!busy,!loading,importRequest==nil else{return}
                         importRequest=ImportRequest(pageOwner:owner)
                     }label:{
                         Label("Import .gpaperpack",systemImage:"square.and.arrow.down")
@@ -4863,9 +4954,9 @@ struct PaperAssetPackManager:View{
             }.scrollIndicators(.hidden)
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .accessibilityElement(children:.contain).accessibilityIdentifier("paper-asset-pack-manager")
-            .onAppear{active=true}
-            .task{await refresh()}
-            .onDisappear{active=false;owner=UUID();removal=nil;importRequest=nil}
+            .onAppear{beginPresentation()}
+            .task(id:rendered){await refresh(rendered)}
+            .onDisappear{endPresentation()}
             .interactiveDismissDisabled(busy)
             .sheet(item:$importRequest){request in
                 PaperPackFilePicker{url in
@@ -4888,7 +4979,8 @@ struct PaperAssetPackManager:View{
             }
     }
     private func packRow(_ pack:PaperAssetPackStatus)->some View{
-        VStack(alignment:.leading,spacing:6){
+        let rendered=readKey,renderedOwner=owner
+        return VStack(alignment:.leading,spacing:6){
             HStack(alignment:.top){
                 VStack(alignment:.leading,spacing:5){
                     PaperCopy(value:pack.title,size:15,bold:true,color:p.text).fixedSize(horizontal:false,vertical:true)
@@ -4899,7 +4991,7 @@ struct PaperAssetPackManager:View{
                 }.frame(maxWidth:.infinity,alignment:.leading)
                 if pack.installed && !pack.bundled{
                     Button{
-                        guard active,!busy,importRequest==nil,snapshot?.packs.contains(pack)==true else{return}
+                        guard active,readKey==rendered,owner==renderedOwner,!busy,!loading,importRequest==nil,snapshot?.packs.contains(pack)==true else{return}
                         removal=Removal(id:UUID(),expected:pack)
                     }label:{
                         GrapseePaperIcon(name:"Trash2",size:20,color:p.destructive)
@@ -4915,16 +5007,32 @@ struct PaperAssetPackManager:View{
         }.frame(maxWidth:.infinity,alignment:.leading)
             .accessibilityElement(children:.contain).accessibilityIdentifier("paper-pack-"+pack.id)
     }
-    @MainActor private func refresh()async{
-        guard !busy,importRequest==nil else{return}
-        let token=UUID();owner=token;loading=true
+    @MainActor private func beginPresentation(){
+        guard !active else{return}
+        active=true;presentationID=UUID();busy=false;removal=nil;importRequest=nil;scheduleRead()
+    }
+    @MainActor private func endPresentation(){
+        active=false;presentationID=UUID();refreshID=UUID();owner=UUID();removal=nil;importRequest=nil;loading=true;snapshot=nil
+    }
+    @MainActor private func scheduleRead(){
+        refreshID=UUID();owner=UUID();loading=true;snapshot=nil;message=nil
+    }
+    @MainActor private func requestRefresh(_ key:PaperAssetReadKey,_ renderedOwner:UUID){
+        guard active,key==readKey,renderedOwner==owner,!loading,!busy,importRequest==nil,removal==nil else{return}
+        scheduleRead()
+    }
+    @MainActor private func refresh(_ key:PaperAssetReadKey)async{
+        guard key.mayStart(current:readKey,active:active,loading:loading,
+                           blocked:(busy || importRequest != nil || removal != nil),cancelled:Task.isCancelled) else{return}
+        let token=UUID();owner=token
+        let source=store
+        let worker=Task.detached(priority:.utility){try source.snapshot()}
         do{
-            let source=store
-            let current=try await Task.detached(priority:.utility){try source.snapshot()}.value
-            guard active,owner==token,!Task.isCancelled else{return}
+            let current=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             snapshot=current;loading=false
         }catch{
-            guard active,owner==token else{return}
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             loading=false;snapshot=nil;message="The local pack catalogue could not be read safely."
         }
     }
@@ -5063,6 +5171,9 @@ struct PaperCatalogueCoverPicker:View{
     @State private var category:String?
     @State private var selected:PaperAssetEntry?
     @State private var showPacks=false
+    @State private var managerRequest:PaperAssetManagerRequest?
+    @State private var presentationID=UUID()
+    @State private var refreshID=UUID()
     @State private var focused=false
     @State private var loading=true
     @State private var busy=false
@@ -5070,19 +5181,24 @@ struct PaperCatalogueCoverPicker:View{
     @State private var owner=UUID()
     @State private var error:String?
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
+    private var readKey:PaperAssetReadKey{.init(presentation:presentationID,request:refreshID)}
     private var categories:[String]{Array(Set(snapshot?.search(role:role).map(\.category) ?? [])).sorted()}
     private var rows:[PaperAssetEntry]{snapshot?.search(query,role:role,category:category) ?? []}
     var body:some View{
-        VStack(spacing:0){
+        let rendered=readKey,renderedOwner=owner
+        return VStack(spacing:0){
             HStack{
-                Button{active=false;owner=UUID();close()}label:{
+                Button{
+                    guard active,rendered.presentation==presentationID,managerRequest==nil else{return}
+                    endPresentation();close()
+                }label:{
                     GrapseePaperIcon(name:"X",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.accessibilityLabel("Cancel artwork").accessibilityIdentifier("paper-catalogue-cover-cancel")
                 Spacer()
                 PaperCopy(value:role=="folder" ? "Folder artwork":"Notebook covers",size:17.2,bold:true,color:p.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button{Task{@MainActor in await refresh()}}label:{
+                Button{requestRefresh(rendered,renderedOwner)}label:{
                     GrapseePaperIcon(name:"RotateCw",size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
                 }.disabled(loading || busy).accessibilityLabel("Refresh installed artwork")
             }.padding(.horizontal,8)
@@ -5100,13 +5216,13 @@ struct PaperCatalogueCoverPicker:View{
                         ForEach(categories,id:\.self){value in categoryButton(value.replacingOccurrences(of:"-",with:" ").capitalized,value:value)}
                     }
                 }
-                Button{selected=nil;focused=false;showPacks=true}label:{
+                Button{openPacks(rendered,renderedOwner)}label:{
                     HStack{
                         GrapseePaperIcon(name:"FolderPlus",size:18,color:p.action)
                         PaperCopy(value:"Add / manage packs",size:13.5,bold:true,color:p.action)
                         Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
                     }.frame(minHeight:44).contentShape(Rectangle())
-                }.disabled(store==nil || loading || busy).accessibilityIdentifier("paper-catalogue-cover-manage-packs")
+                }.disabled(store==nil || loading || busy || managerRequest != nil).accessibilityIdentifier("paper-catalogue-cover-manage-packs")
                 if let snapshot{
                     PaperCopy(value:"\(rows.count) of \(snapshot.search(role:role).count) installed artworks",size:12.8,color:p.secondary)
                         .accessibilityIdentifier("paper-catalogue-cover-count")
@@ -5119,7 +5235,7 @@ struct PaperCatalogueCoverPicker:View{
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:12),count:typeSize.isAccessibilitySize ? 1:2),spacing:14){
                         ForEach(rows){entry in
                             PaperCatalogueCoverTile(entry:entry,store:store,selected:selected==entry,enabled:!busy){
-                                guard active,!busy,self.store===store,rows.contains(entry) else{return}
+                                guard active,readKey==rendered,owner==renderedOwner,!busy,managerRequest==nil,self.store===store,rows.contains(entry) else{return}
                                 selected=entry;focused=false;error=nil
                             }
                         }
@@ -5130,50 +5246,95 @@ struct PaperCatalogueCoverPicker:View{
             applyButton.padding(.horizontal,22).padding(.vertical,8)
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .accessibilityElement(children:.contain).accessibilityIdentifier("paper-catalogue-cover-picker")
-            .onAppear{active=true}
-            .task{await refresh()}
+            .onAppear{beginPresentation()}
+            .task(id:rendered){await refresh(rendered)}
             .onChange(of:query){_ in selected=nil}
             .onChange(of:category){_ in selected=nil}
-            .sheet(isPresented:$showPacks,onDismiss:{Task{@MainActor in await refresh()}}){
-                if let store{PaperAssetPackManager(store:store,close:{showPacks=false})}
+            .sheet(isPresented:$showPacks){
+                if let request=managerRequest{
+                    PaperAssetPackManager(store:request.store,close:{closePacks(request)})
+                        .id(request.owner.id)
+                }
             }
-            .onDisappear{active=false;owner=UUID();selected=nil}
+            .onChange(of:showPacks){visible in
+                if !visible,let request=managerRequest{finishPacks(request)}
+            }
+            .onDisappear{endPresentation()}
     }
     private var applyButton:some View{
-        let entry=selected,source=store
+        let entry=selected,source=store,key=readKey,renderedOwner=owner
         return Button{
-            guard let entry,let source,selected==entry,self.store===source,rows.contains(entry) else{return}
+            guard active,readKey==key,owner==renderedOwner,managerRequest==nil,let entry,let source,selected==entry,self.store===source,rows.contains(entry) else{return}
             apply(entry,source:source)
         }label:{
             PaperCopy(value:"Apply artwork",size:15,bold:true,color:p.onPrimary)
                 .frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill.opacity(entry==nil ? 0.4:1),in:RoundedRectangle(cornerRadius:14))
                 .contentShape(Rectangle())
-        }.disabled(entry==nil || source==nil || loading || busy)
+        }.disabled(entry==nil || source==nil || loading || busy || managerRequest != nil)
             .accessibilityLabel("Apply artwork").accessibilityValue(entry?.title ?? "No artwork selected")
             .accessibilityIdentifier("paper-catalogue-cover-apply")
     }
     private func categoryButton(_ title:String,value:String?)->some View{
-        Button{if category != value{category=value;selected=nil};focused=false}label:{
+        let key=readKey,renderedOwner=owner
+        return Button{
+            guard active,key==readKey,renderedOwner==owner,!loading,!busy,managerRequest==nil else{return}
+            if category != value{category=value;selected=nil};focused=false
+        }label:{
             PaperCopy(value:title,size:13,bold:category==value,color:category==value ? p.action:p.text)
                 .padding(.horizontal,12).frame(minWidth:44,minHeight:44).background(category==value ? p.tint:p.fill,in:Capsule())
                 .contentShape(Rectangle())
-        }.disabled(busy).accessibilityIdentifier("paper-catalogue-cover-category-"+(value ?? "all"))
+        }.disabled(loading || busy || managerRequest != nil).accessibilityIdentifier("paper-catalogue-cover-category-"+(value ?? "all"))
             .accessibilityAddTraits(category==value ? .isSelected:[])
     }
-    @MainActor private func refresh()async{
-        guard !busy else{return}
-        let token=UUID();owner=token;selected=nil;loading=true;error=nil
+    @MainActor private func beginPresentation(){
+        guard !active else{return}
+        active=true;presentationID=UUID();busy=false
+        managerRequest=nil;showPacks=false;scheduleRead()
+    }
+    @MainActor private func endPresentation(){
+        active=false;presentationID=UUID();refreshID=UUID();owner=UUID()
+        selected=nil;busy=false;managerRequest=nil;showPacks=false;loading=true;snapshot=nil;store=nil
+    }
+    @MainActor private func scheduleRead(){
+        refreshID=UUID();owner=UUID();loading=true;error=nil;selected=nil;snapshot=nil;store=nil
+    }
+    @MainActor private func requestRefresh(_ key:PaperAssetReadKey,_ renderedOwner:UUID){
+        guard active,key==readKey,renderedOwner==owner,!loading,!busy,managerRequest==nil else{return}
+        scheduleRead()
+    }
+    @MainActor private func openPacks(_ key:PaperAssetReadKey,_ renderedOwner:UUID){
+        guard active,key==readKey,renderedOwner==owner,!loading,!busy,managerRequest==nil,let store else{return}
+        selected=nil;focused=false
+        managerRequest=PaperAssetManagerRequest(presentation:presentationID,store:store);showPacks=true
+    }
+    private func currentPacks(_ request:PaperAssetManagerRequest)->Bool{
+        request.owner.isCurrent(id:managerRequest?.owner.id,presentation:presentationID,active:active)
+    }
+    private func closePacks(_ request:PaperAssetManagerRequest){
+        guard currentPacks(request) else{return}
+        showPacks=false
+    }
+    private func finishPacks(_ request:PaperAssetManagerRequest){
+        // Only the current real sheet's transition to not-presented can
+        // request a new read. A delayed earlier onDismiss task is not used.
+        guard !showPacks,currentPacks(request) else{return}
+        managerRequest=nil;scheduleRead()
+    }
+    @MainActor private func refresh(_ key:PaperAssetReadKey)async{
+        guard key.mayStart(current:readKey,active:active,loading:loading,
+                           blocked:(busy || managerRequest != nil),cancelled:Task.isCancelled) else{return}
+        let token=UUID();owner=token
         let worker=Task.detached(priority:.userInitiated){()->(PaperAssetCatalogStore,PaperAssetCatalogSnapshot) in
             let source=try PaperAssetCatalogStore.open()
             return (source,try source.snapshot())
         }
         do{
             let (source,current)=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
-            guard active,owner==token,!Task.isCancelled else{return}
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             store=source;snapshot=current;loading=false
             if let category,!categories.contains(category){self.category=nil}
         }catch{
-            guard active,owner==token else{return}
+            guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
             store=nil;snapshot=nil;loading=false;self.error="Installed artwork could not be read safely."
         }
     }

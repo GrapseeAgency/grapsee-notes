@@ -978,7 +978,12 @@ struct PaperAdvancedLiveCanvas:View{
                 if let overlayContent{overlayContent(projection)}
             }.frame(width:max(1,width),height:max(1,height)).clipShape(RoundedRectangle(cornerRadius:5))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }.background(p.fill).accessibilityIdentifier("advanced-native-drawing-canvas")
+        }.background(p.fill)
+            // Keep the actual canvas and interactive overlay as distinct AX
+            // descendants; the outer workspace marker must not overwrite
+            // their DrawingCanvas or real local-handle identifiers.
+            .accessibilityElement(children:.contain)
+            .accessibilityIdentifier("advanced-native-drawing-canvas")
     }
 }
 
@@ -1079,6 +1084,192 @@ struct PaperAdvancedToggle:View{
             .accessibilityIdentifier(id)
     }
 }
+// The actual Paper native slider has a 44pt control, not a 31pt
+// intrinsic SwiftUI Slider padded by a larger noninteractive wrapper.
+// Keep the existing linear Double range, increment and visible reading.
+private struct PaperAdvancedSliderScale{
+    let range:ClosedRange<Double>
+    let step:Double
+    private var span:Double{range.upperBound-range.lowerBound}
+    var usable:Bool{range.lowerBound.isFinite && range.upperBound.isFinite && span.isFinite && span>0 && step.isFinite && step>0}
+    private func bounded(_ value:Double)->Double{min(range.upperBound,max(range.lowerBound,value))}
+    func fraction(_ value:Double)->Float{
+        guard usable,value.isFinite else{return 0}
+        return Float(min(1,max(0,(bounded(value)-range.lowerBound)/span)))
+    }
+    func value(at fraction:Float)->Double?{
+        guard usable,fraction.isFinite else{return nil}
+        if fraction<=0{return range.lowerBound}
+        if fraction>=1{return range.upperBound}
+        let units=(span*Double(fraction)/step).rounded()
+        guard units.isFinite else{return nil}
+        return bounded(range.lowerBound+units*step)
+    }
+    func shifted(_ value:Double,direction:Int)->Double?{
+        guard usable,value.isFinite,direction==1 || direction == -1 else{return nil}
+        let units=(bounded(value)-range.lowerBound)/step
+        guard units.isFinite else{return nil}
+        // Move to the next real step in the requested direction, including
+        // exact endpoints and valid stored values between two step ticks.
+        let tick=direction==1 ? floor(units+1e-9)+1:ceil(units-1e-9)-1
+        return bounded(range.lowerBound+tick*step)
+    }
+    static func reading(_ value:Double,scale:Double,suffix:String)->String{
+        let displayed=(value*scale).rounded()
+        guard displayed.isFinite,displayed>=Double(Int.min),displayed<Double(Int.max) else{return "Unavailable"}
+        return String(Int(displayed))+suffix
+    }
+}
+
+@MainActor private final class PaperAdvancedNativeSlider:UISlider{
+    var didBegin:(()->Void)?
+    var didEnd:((PaperAdvancedNativeSlider)->Void)?
+    var didAdjust:((PaperAdvancedNativeSlider,Int)->Void)?
+    private var expandedTracking=false
+    override var intrinsicContentSize:CGSize{
+        let natural=super.intrinsicContentSize
+        return CGSize(width:natural.width,height:max(44,natural.height))
+    }
+    override var accessibilityFrame:CGRect{
+        get{window==nil ? super.accessibilityFrame:UIAccessibility.convertToScreenCoordinates(bounds,in:self)}
+        set{super.accessibilityFrame=newValue}
+    }
+    override func point(inside point:CGPoint,with event:UIEvent?)->Bool{
+        isEnabled && bounds.contains(point)
+    }
+    override func beginTracking(_ touch:UITouch,with event:UIEvent?)->Bool{
+        expandedTracking=false
+        let point=touch.location(in:self)
+        guard isEnabled,bounds.contains(point) else{return false}
+        didBegin?()
+        let track=trackRect(forBounds:bounds)
+        if thumbRect(forBounds:bounds,trackRect:track,value:value).contains(point),
+           super.beginTracking(touch,with:event){return true}
+        expandedTracking=true;trackExpanded(point);return true
+    }
+    override func continueTracking(_ touch:UITouch,with event:UIEvent?)->Bool{
+        guard isEnabled else{cancelTracking(with:event);return false}
+        guard expandedTracking else{return super.continueTracking(touch,with:event)}
+        trackExpanded(touch.location(in:self));return true
+    }
+    override func endTracking(_ touch:UITouch?,with event:UIEvent?){
+        guard isEnabled else{cancelTracking(with:event);return}
+        if expandedTracking{
+            if let touch{trackExpanded(touch.location(in:self))}
+            expandedTracking=false
+        }else{super.endTracking(touch,with:event)}
+        didEnd?(self)
+    }
+    override func cancelTracking(with event:UIEvent?){
+        if expandedTracking{expandedTracking=false}else{super.cancelTracking(with:event)}
+        didEnd?(self)
+    }
+    private func trackExpanded(_ point:CGPoint){
+        let track=trackRect(forBounds:bounds)
+        let first=thumbRect(forBounds:bounds,trackRect:track,value:minimumValue).midX
+        let last=thumbRect(forBounds:bounds,trackRect:track,value:maximumValue).midX
+        let span=last-first
+        guard isEnabled,point.x.isFinite,span.isFinite,abs(span)>0.001 else{return}
+        // The actual native thumb endpoints also preserve effective RTL.
+        let next=Float(min(1,max(0,(point.x-first)/span)))
+        if next != value{setValue(next,animated:false);sendActions(for:.valueChanged)}
+    }
+    override func accessibilityIncrement(){if isEnabled{didAdjust?(self,1)}}
+    override func accessibilityDecrement(){if isEnabled{didAdjust?(self,-1)}}
+}
+
+@MainActor private struct PaperAdvancedNativeSliderControl:UIViewRepresentable{
+    @Binding var value:Double
+    let range:ClosedRange<Double>
+    let step:Double
+    let scale:Double
+    let suffix:String
+    let title:String
+    let id:String
+    let tint:UIColor
+    @Environment(\.isEnabled) private var enabled
+
+    fileprivate struct Configuration{
+        let binding:Binding<Double>
+        let mapping:PaperAdvancedSliderScale
+        let scale:Double
+        let suffix:String
+        func reading(_ value:Double)->String{PaperAdvancedSliderScale.reading(value,scale:scale,suffix:suffix)}
+    }
+    @MainActor final class Coordinator:NSObject{
+        private var current:Configuration?
+        private var tracking:Configuration?
+        fileprivate func configure(_ value:Configuration,slider:PaperAdvancedNativeSlider){
+            current=value
+            if tracking==nil{render(value,on:slider)}
+        }
+        fileprivate func begin(){tracking=current}
+        fileprivate func end(_ slider:PaperAdvancedNativeSlider){
+            tracking=nil
+            if let current{render(current,on:slider)}
+        }
+        private func render(_ config:Configuration,on slider:PaperAdvancedNativeSlider){
+            let raw=config.binding.wrappedValue
+            let fraction=config.mapping.fraction(raw)
+            if abs(slider.value-fraction)>0.0000001{slider.setValue(fraction,animated:false)}
+            slider.accessibilityValue=config.reading(raw)
+        }
+        @objc func changed(_ slider:PaperAdvancedNativeSlider){
+            // Retain the rendered binding throughout the physical
+            // gesture. The four measured workspace callers keep their
+            // existing model/draft ownership and validation.
+            guard slider.isEnabled,let config=tracking ?? current,
+                  let next=config.mapping.value(at:slider.value) else{return}
+            if next != config.binding.wrappedValue{config.binding.wrappedValue=next}
+            render(config,on:slider)
+        }
+        fileprivate func adjust(_ slider:PaperAdvancedNativeSlider,direction:Int){
+            guard slider.isEnabled,tracking==nil,let config=current,
+                  let next=config.mapping.shifted(config.binding.wrappedValue,direction:direction) else{return}
+            if next != config.binding.wrappedValue{config.binding.wrappedValue=next}
+            render(config,on:slider)
+        }
+        fileprivate func cancel(){tracking=nil}
+        fileprivate func invalidate(){tracking=nil;current=nil}
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeUIView(context:Context)->PaperAdvancedNativeSlider{
+        let slider=PaperAdvancedNativeSlider(frame:.zero)
+        slider.minimumValue=0;slider.maximumValue=1;slider.isContinuous=true;slider.isAccessibilityElement=true
+        slider.isEnabled=false
+        slider.accessibilityTraits.insert(.adjustable)
+        let coordinator=context.coordinator
+        slider.didBegin={[weak coordinator] in coordinator?.begin()}
+        slider.didEnd={[weak coordinator] slider in coordinator?.end(slider)}
+        slider.didAdjust={[weak coordinator] slider,direction in coordinator?.adjust(slider,direction:direction)}
+        slider.addTarget(coordinator,action:#selector(Coordinator.changed(_:)),for:.valueChanged)
+        return slider
+    }
+    func updateUIView(_ slider:PaperAdvancedNativeSlider,context:Context){
+        let mapping=PaperAdvancedSliderScale(range:range,step:step)
+        let active=enabled && mapping.usable
+        if !active{
+            slider.isEnabled=false
+            if slider.isTracking{slider.cancelTracking(with:nil)}
+            context.coordinator.cancel()
+        }else{slider.isEnabled=true}
+        slider.tintColor=tint;slider.minimumTrackTintColor=tint
+        slider.accessibilityIdentifier=id;slider.accessibilityLabel=title
+        context.coordinator.configure(Configuration(binding:$value,mapping:mapping,scale:scale,suffix:suffix),slider:slider)
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:PaperAdvancedNativeSlider,context:Context)->CGSize?{
+        let intrinsic=uiView.intrinsicContentSize.width
+        let ideal=intrinsic.isFinite ? max(44,intrinsic):44
+        let proposed=proposal.width ?? ideal
+        return CGSize(width:proposed.isFinite ? max(44,proposed):ideal,height:44)
+    }
+    static func dismantleUIView(_ slider:PaperAdvancedNativeSlider,coordinator:Coordinator){
+        coordinator.invalidate()
+        slider.didBegin=nil;slider.didEnd=nil;slider.didAdjust=nil
+        slider.removeTarget(coordinator,action:#selector(Coordinator.changed(_:)),for:.valueChanged)
+    }
+}
+
 struct PaperAdvancedSlider:View{
     let title:String
     @Binding var value:Double
@@ -1090,11 +1281,22 @@ struct PaperAdvancedSlider:View{
     @Environment(\.colorScheme) private var scheme
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     private var reading:String{"\(Int((value*scale).rounded()))"+suffix}
+    // Only the four controls whose actual official native AX frames were
+    // measured at 31pt opt into the new native target. Preserve every
+    // other Paper slider exactly until its own measurement/owner review.
+    private var measuredNativeTarget:Bool{
+        ["advanced-vector-stroke-width","paper-transform-scale","advanced-transform-rotation","advanced-guides-opacity"].contains(id)
+    }
     var body:some View{
         VStack(alignment:.leading,spacing:0){
             HStack{PaperCopy(value:title,size:13,color:p.text);Spacer();PaperCopy(value:reading,size:12.5,bold:true,color:p.action)}
-            Slider(value:$value,in:range,step:step).tint(p.primaryFill).frame(minHeight:44)
-                .accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)
+            if measuredNativeTarget{
+                PaperAdvancedNativeSliderControl(value:$value,range:range,step:step,scale:scale,suffix:suffix,title:title,id:id,tint:UIColor(p.primaryFill))
+                    .frame(minHeight:44)
+            }else{
+                Slider(value:$value,in:range,step:step).tint(p.primaryFill).frame(minHeight:44)
+                    .accessibilityLabel(title).accessibilityValue(reading).accessibilityIdentifier(id)
+            }
         }
     }
 }

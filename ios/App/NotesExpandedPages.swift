@@ -199,8 +199,7 @@ struct ExpandedNotesPage: View {
     @State private var paperReminderOpen=false
     @State private var paperPDFPages:[String:Int]=[:]
     @State private var paperTagCandidate:Set<UUID>=[]
-    @State private var paperAttachmentPreview:PaperAttachmentEntry?
-    @State private var paperAttachmentPages:[PaperAttachmentEntry]=[]
+    @State private var paperAttachmentPreview:PaperAttachmentPreviewRequest?
     @State private var paperAttachmentParent:Note?
     @State private var paperShareTarget:Note?
     @State private var paperAttachmentFilter="All"
@@ -534,11 +533,20 @@ struct ExpandedNotesPage: View {
         }message:{Text("Only the selected local copies attached to their notes are removed. Original files outside Grapsee are kept.")}
         .fullScreenCover(item:$paperAttachmentPreview,onDismiss:{
             if let note=paperAttachmentParent{paperAttachmentParent=nil;onRead(note)}
-        }){entry in
-            PaperAttachmentDetail(initial:entry,pages:paperAttachmentPages,folderName:{paperFolderName($0)},close:{paperAttachmentPreview=nil},
-                openParent:{selected in paperAttachmentParent=selected.note;paperAttachmentPreview=nil},
-                remove:{selected in try await onRemoveAttachment(selected.note.id,selected.file)},
-                saveDerivative:{selected,name,data in try await onAddPaperDerivative(selected.note.id,selected.file,name,data)})
+        }){request in
+            PaperAttachmentDetail(initial:request.initial,pages:request.pages,folderName:{paperFolderName($0)},close:{
+                if paperAttachmentPreview?.id==request.id{paperAttachmentPreview=nil}
+            },openParent:{selected in
+                guard paperAttachmentPreview?.id==request.id,request.contains(selected),
+                      let current=book.notes.first(where:{$0.id==selected.note.id && $0.attachments.contains(selected.file)}) else{return}
+                paperAttachmentParent=current;paperAttachmentPreview=nil
+            },remove:{selected in
+                guard paperAttachmentPreview?.id==request.id,request.contains(selected),paperAttachmentIsCurrent(selected) else{throw NotesError.changedOnDisk}
+                try await onRemoveAttachment(selected.note.id,selected.file)
+            },saveDerivative:{selected,name,data in
+                guard paperAttachmentPreview?.id==request.id,request.contains(selected),paperAttachmentIsCurrent(selected) else{throw NotesError.changedOnDisk}
+                try await onAddPaperDerivative(selected.note.id,selected.file,name,data)
+            }).id(request.id)
         }
         .sheet(item:$paperBackupSheet){request in
             PaperNotebookBackupView(p:paperPalette,
@@ -2528,12 +2536,17 @@ struct ExpandedNotesPage: View {
     private func paperOpenAttachment(_ note:Note,_ file:NoteAttachment){
         if isDrawingNoteAttachment(file){onViewAttachment(file)}
         else{
-            let chosen=PaperAttachmentEntry(note:note,file:file)
+            guard paperAttachmentPreview==nil,paperAttachmentParent==nil,
+                  let current=book.notes.first(where:{$0.id==note.id && $0.attachments.contains(file)}) else{return}
+            let chosen=PaperAttachmentEntry(note:current,file:file)
+            let candidates:[PaperAttachmentEntry]
             if chosen.category=="Photos"{
-                let candidates=destination == .attachments ? paperLibraryAttachments.filter{$0.category=="Photos"}:note.attachments.map{PaperAttachmentEntry(note:note,file:$0)}.filter{$0.category=="Photos"}
-                paperAttachmentPages=candidates.contains(where:{$0.id==chosen.id}) ? candidates:[chosen]
-            }else{paperAttachmentPages=[chosen]}
-            paperAttachmentPreview=chosen
+                candidates=destination == .attachments ? paperLibraryAttachments.filter{$0.category=="Photos"}:current.attachments.map{PaperAttachmentEntry(note:current,file:$0)}.filter{$0.category=="Photos"}
+            }else{candidates=[chosen]}
+            // The sheet item owns the exact initial image and real page
+            // collection in one immutable presentation. Separate @State
+            // values can leave a first sheet rendering old/empty pages.
+            paperAttachmentPreview=PaperAttachmentPreviewRequest(initial:chosen,candidates:candidates)
         }
     }
     private var paperLibraryAttachments:[PaperAttachmentEntry]{
@@ -4632,6 +4645,18 @@ private struct PaperAttachmentRemoval{
     let snapshot:NotesSnapshot
     let pairs:[(noteId:UUID,attachmentId:String)]
 }
+private struct PaperAttachmentPreviewRequest:Identifiable{
+    let id=UUID()
+    let initial:PaperAttachmentEntry
+    let pages:[PaperAttachmentEntry]
+    init(initial:PaperAttachmentEntry,candidates:[PaperAttachmentEntry]){
+        self.initial=initial
+        pages=candidates.contains(where:{$0.id==initial.id && $0.file==initial.file}) ? candidates:[initial]
+    }
+    func contains(_ entry:PaperAttachmentEntry)->Bool{
+        pages.contains(where:{$0.id==entry.id && $0.file==entry.file})
+    }
+}
 private struct PaperAttachmentEntry:Identifiable{
     let note:Note
     let file:NoteAttachment
@@ -4961,6 +4986,7 @@ private struct PaperAttachmentDetail:View{
     @State private var selectedID:String?
     @State private var fullscreen=false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var image:UIImage?
     @State private var info=""
     @State private var zoom:CGFloat=1
@@ -4984,6 +5010,9 @@ private struct PaperAttachmentDetail:View{
     private var positionLabel:String{entry.category=="Photos" ? "\(pageIndex+1) of \(max(1,pages.count))":"Attachment"}
     private var byteLabel:String{ByteCountFormatter.string(fromByteCount:Int64(entry.file.byteCount),countStyle:.file)}
     var body:some View{
+        GeometryReader{geometry in
+            let shortPhoto=entry.category=="Photos" && geometry.size.height<790 && dynamicTypeSize <= .large
+            let photoHeight=shortPhoto ? min(440,geometry.size.width):440
         VStack(spacing:0){
             HStack(spacing:0){
                 actionIcon("ChevronLeft","Back","paper-attachment-back",close)
@@ -4994,15 +5023,15 @@ private struct PaperAttachmentDetail:View{
                 actionIcon("Ellipsis","Details","paper-attachment-more"){details=true}
             }.padding(.horizontal,8)
             ScrollView{
-                VStack(alignment:.leading,spacing:13){
+                VStack(alignment:.leading,spacing:shortPhoto ? 9:13){
                     VStack(alignment:.leading,spacing:10){
                         PaperCopy(value:entry.file.name,size:21,bold:true,color:p.text).accessibilityIdentifier("paper-attachment-title")
                         PaperCopy(value:(entry.category=="Photos" ? "Image":(info.isEmpty ? entry.category:info))+" · "+byteLabel,size:12.8,color:p.secondary)
                             .accessibilityIdentifier("paper-attachment-byte-count")
-                    }.padding(.horizontal,22).padding(.bottom,12)
-                    actualPreview
+                    }.padding(.horizontal,22).padding(.bottom,shortPhoto ? 7:12)
+                    actualPreview(maxPhotoHeight:photoHeight)
                     if entry.category=="Photos"{imageNavigation}
-                    Rectangle().fill(p.divider).frame(height:0.7).padding(.horizontal,22).padding(.vertical,9)
+                    Rectangle().fill(p.divider).frame(height:0.7).padding(.horizontal,22).padding(.vertical,shortPhoto ? 7:9)
                     PaperCopy(value:"In this note",size:13,bold:true,color:p.secondary).padding(.horizontal,22)
                     Button{openParent(entry)}label:{
                         HStack(spacing:14){
@@ -5024,6 +5053,7 @@ private struct PaperAttachmentDetail:View{
                 bottom("Info","Details","paper-attachment-details"){details=true}
                 bottom("Trash2","Delete","paper-attachment-delete"){confirmDelete=true}
             }.padding(.vertical,4).padding(.horizontal,5)
+        }
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .task(id:entry.id){
                 let currentID=entry.id,file=entry.file
@@ -5087,7 +5117,7 @@ private struct PaperAttachmentDetail:View{
             actionIcon("Maximize2","Expand image","paper-attachment-fullscreen"){fullscreen=true}.disabled(image==nil)
         }.padding(.horizontal,15)
     }
-    private var actualPreview:some View{
+    private func actualPreview(maxPhotoHeight:CGFloat)->some View{
         Group{
             if let image{
                 GeometryReader{geo in
@@ -5098,7 +5128,7 @@ private struct PaperAttachmentDetail:View{
                             guard zoom<=1.01,abs(value.translation.width)>55,abs(value.translation.width)>1.6*abs(value.translation.height) else{return}
                             go(value.translation.width<0 ? 1:-1)
                         })
-                }.aspectRatio(CGFloat(image.size.width/max(1,image.size.height)),contentMode:.fit).frame(maxHeight:440)
+                }.aspectRatio(CGFloat(image.size.width/max(1,image.size.height)),contentMode:.fit).frame(maxHeight:maxPhotoHeight)
                     .accessibilityLabel("Actual attached image").accessibilityIdentifier("paper-attachment-image")
             }else if entry.ext=="pdf"{
                 PaperLocalPDFView(data:entry.file.data).frame(height:400).accessibilityIdentifier("paper-attachment-pdf")
@@ -5542,6 +5572,7 @@ private struct PaperSharePage:View{
     let folderName:String
     let close:()->Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var format:PaperNoteShareFormat = .pdf
     @State private var includeCover=true
     @State private var busy=false
@@ -5552,6 +5583,8 @@ private struct PaperSharePage:View{
     @State private var active=true
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     var body:some View{
+        GeometryReader{geometry in
+            let short=geometry.size.height<790 && dynamicTypeSize <= .large
         VStack(spacing:0){
             ZStack{
                 PaperCopy(value:"Share note",size:17.2,bold:true,color:p.text).accessibilityAddTraits(.isHeader)
@@ -5564,12 +5597,12 @@ private struct PaperSharePage:View{
             ScrollView{
                 VStack(alignment:.leading,spacing:0){
                     VStack(spacing:12){
-                        if note.hideCover != true{PaperNoteArtwork(note:note,dark:p.dark,forceCover:true).frame(width:116,height:129).clipped().clipShape(RoundedRectangle(cornerRadius:11)).padding(.bottom,17)}
+                        if note.hideCover != true{PaperNoteArtwork(note:note,dark:p.dark,forceCover:true).frame(width:116,height:129).clipped().clipShape(RoundedRectangle(cornerRadius:11)).padding(.bottom,short ? 12:17)}
                         PaperCopy(value:note.displayTitle,size:19,bold:true,color:p.text).multilineTextAlignment(.center)
                         PaperCopy(value:folderName+" · "+paperNotebookDate(note.updatedAt),size:12.5,color:p.secondary).multilineTextAlignment(.center)
-                    }.frame(maxWidth:.infinity).padding(.top,24).padding(.bottom,23)
+                    }.frame(maxWidth:.infinity).padding(.top,short ? 20:24).padding(.bottom,short ? 17:23)
                     Rectangle().fill(p.divider).frame(height:0.7)
-                    PaperCopy(value:"Send a copy",size:18,bold:true,color:p.text).padding(.vertical,20)
+                    PaperCopy(value:"Send a copy",size:18,bold:true,color:p.text).padding(.vertical,short ? 17:20)
                     ForEach(PaperNoteShareFormat.allCases){value in
                         Button{format=value;error=nil}label:{
                             HStack(spacing:14){
@@ -5619,6 +5652,7 @@ private struct PaperSharePage:View{
                     PaperCopy(value:busy ? "Preparing…":format.action,size:15,bold:true,color:p.onPrimary)
                 }.frame(maxWidth:.infinity,minHeight:49).background(p.primaryFill,in:RoundedRectangle(cornerRadius:15)).contentShape(Rectangle())
             }.disabled(busy).padding(.horizontal,22).padding(.vertical,7).accessibilityIdentifier("paper-share-send")
+        }
         }.background(p.background.ignoresSafeArea()).buttonStyle(.plain)
             .sheet(item:$bundle,onDismiss:{cleanupFiles()}){value in PaperActivitySheet(bundle:value,finish:{bundle=nil})}
             .onAppear{active=true}

@@ -101,7 +101,7 @@ struct AdvancedStylusWorkspace:View{
                         update{$0.pressureCurve=[0,1.0/3,2.0/3,1]}
                         sample=nil;paperResetPad+=1
                     }.font(GrapseePaperTypography.font(12.5,bold:true)).foregroundStyle(p.action)
-                        .frame(minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("paper-stylus-curve-reset")
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle()).accessibilityIdentifier("paper-stylus-curve-reset")
                 }
                 HStack(alignment:.top,spacing:14){
                     VStack(spacing:5){

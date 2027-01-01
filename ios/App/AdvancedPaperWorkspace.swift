@@ -44,6 +44,92 @@ private actor PaperDimensionValidator{
     }
 }
 
+// Both dimension cells retain their reference typography/px suffix, but
+// the WHOLE existing cell is now one real native editable UITextField.
+// The suffix is part of the same control, not an inactive sibling hit area.
+@MainActor
+private struct PaperNativeDimensionField:UIViewRepresentable {
+    @Binding var text:String
+    let title,id:String
+    let palette:GrapseePaperPalette
+    let accepts:(String)->Bool
+    let focusChanged:@MainActor (UUID,Bool)->Void
+    @MainActor final class Coordinator:NSObject,UITextFieldDelegate{
+        var owner:PaperNativeDimensionField
+        let focusToken=UUID()
+        var active=true
+        let suffix=UILabel()
+        let accessory=UIView()
+        init(_ owner:PaperNativeDimensionField){self.owner=owner}
+        func textField(_ field:UITextField,shouldChangeCharactersIn range:NSRange,replacementString string:String)->Bool{
+            guard active else{return false}
+            let old=field.text ?? ""
+            guard let r=Range(range,in:old) else{return false}
+            return owner.accepts(old.replacingCharacters(in:r,with:string))
+        }
+        @objc func edited(_ field:UITextField){
+            guard active else{return}
+            let value=field.text ?? ""
+            // Preserve the same immediate exact numeric draft validation,
+            // including an empty/invalid-range draft. Never commit a Resize.
+            guard owner.accepts(value) else{field.text=owner.text;return}
+            if value != owner.text{owner.text=value}
+        }
+        func textFieldDidBeginEditing(_ field:UITextField){if active{owner.focusChanged(focusToken,true)}}
+        func textFieldDidEndEditing(_ field:UITextField){if active{owner.focusChanged(focusToken,false)}}
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeUIView(context:Context)->UITextField{
+        let field=UITextField()
+        let c=context.coordinator
+        field.borderStyle = .none;field.backgroundColor = .clear
+        field.keyboardType = .numberPad;field.textAlignment = .right
+        field.delegate=c;field.addTarget(c,action:#selector(Coordinator.edited(_:)),for:.editingChanged)
+        field.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        field.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        field.accessibilityIdentifier=id;field.accessibilityLabel=title
+        field.isAccessibilityElement=true
+        let leading=UIView(frame:CGRect(x:0,y:0,width:7,height:1))
+        leading.isUserInteractionEnabled=false
+        field.leftView=leading;field.leftViewMode = .always
+        c.suffix.text="px";c.suffix.textAlignment = .left
+        c.suffix.isAccessibilityElement=false;c.suffix.isUserInteractionEnabled=false
+        c.accessory.isUserInteractionEnabled=false;c.accessory.accessibilityElementsHidden=true
+        c.accessory.addSubview(c.suffix)
+        field.rightView=c.accessory;field.rightViewMode = .always
+        return field
+    }
+    func updateUIView(_ field:UITextField,context:Context){
+        let c=context.coordinator;c.owner=self
+        let font=UIFontMetrics(forTextStyle:.body).scaledFont(for:GrapseePaperTypography.uiFont(13,bold:true),compatibleWith:field.traitCollection)
+        let suffixFont=UIFontMetrics(forTextStyle:.body).scaledFont(for:GrapseePaperTypography.uiFont(11.8,bold:true),compatibleWith:field.traitCollection)
+        field.font=font;field.textColor=UIColor(palette.text);field.tintColor=UIColor(palette.action)
+        let placeholder=NSAttributedString(string:title,attributes:[.font:font,.foregroundColor:UIColor(palette.secondary)])
+        if field.attributedPlaceholder?.isEqual(to:placeholder) != true{field.attributedPlaceholder=placeholder}
+        if field.text != text,field.markedTextRange==nil{field.text=text}
+        c.suffix.font=suffixFont;c.suffix.textColor=UIColor(palette.text);c.suffix.sizeToFit()
+        let width=ceil(c.suffix.bounds.width),height=ceil(c.suffix.bounds.height)
+        let size=CGSize(width:width+10,height:max(44,height))
+        if c.accessory.frame.size != size{c.accessory.frame.size=size;field.setNeedsLayout()}
+        c.suffix.frame=CGRect(x:3,y:(size.height-height)/2,width:width,height:height)
+    }
+    func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextField,context:Context)->CGSize?{
+        guard let width=proposal.width,width.isFinite,width>0 else{return nil}
+        let lineHeight=max(uiView.font?.lineHeight ?? 0,context.coordinator.suffix.font?.lineHeight ?? 0)
+        return CGSize(width:width,height:max(44,ceil(lineHeight+10)))
+    }
+    static func dismantleUIView(_ field:UITextField,coordinator:Coordinator){
+        // An obsolete field may neither write a new draft nor clear the
+        // focus of a newer field incarnation. Release only its exact owner.
+        coordinator.active=false
+        field.removeTarget(coordinator,action:#selector(Coordinator.edited(_:)),for:.editingChanged)
+        field.delegate=nil
+        if field.isFirstResponder{field.resignFirstResponder()}
+        let token=coordinator.focusToken,onFocus=coordinator.owner.focusChanged
+        Task{@MainActor in onFocus(token,false)}
+    }
+}
+
 @MainActor
 struct AdvancedPaperWorkspace:View{
     @Binding var engine:DrawingEngine
@@ -67,6 +153,8 @@ struct AdvancedPaperWorkspace:View{
     @State private var aspectRatio=1.0
     private enum PaperDimensionFocus:Hashable{case width,height,dpi}
     @FocusState private var paperDimensionFocus:PaperDimensionFocus?
+    @State private var paperNativeDimensionFocus:UUID?
+    private var paperDimensionEditing:Bool{paperDimensionFocus != nil || paperNativeDimensionFocus != nil}
     @State private var useSurfaceColour=true
     @State private var presetExpanded=true
     @State private var message=""
@@ -155,7 +243,7 @@ struct AdvancedPaperWorkspace:View{
                     guard let size=AdvancedPaperPresets.fromId(id,dpi:dpiInput) else{toast("Preset exceeds supported dimensions at this DPI");return}
                     setPaperDimensionDraft(width:size.width,height:size.height)
                 })
-            if paperDimensionFocus != nil{paperDimensionKeyboardDone}
+            if paperDimensionEditing{paperDimensionKeyboardDone}
             HStack(spacing:2){
                 paperDimensionField("Width",value:widthBinding,text:$paperWidthText,id:"advanced-paper-width")
                 Button{
@@ -218,13 +306,10 @@ struct AdvancedPaperWorkspace:View{
                 if isWidth{paperHeightText=String(heightInput)}else{paperWidthText=String(widthInput)}
             }
         })
-        return HStack(spacing:3){
-            TextField(title,text:editing).keyboardType(.numberPad)
-                .font(GrapseePaperTypography.font(13,bold:true)).multilineTextAlignment(.trailing)
-                .focused($paperDimensionFocus,equals:isWidth ? .width:.height)
-                .accessibilityLabel(title).accessibilityIdentifier(id)
-            PaperCopy(value:"px",size:11.8,bold:true,color:p.text)
-        }.padding(.horizontal,7).frame(maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
+        return PaperNativeDimensionField(text:editing,title:title,id:id,palette:p,accepts:acceptsPaperNumericInput,focusChanged:{token,focused in
+            if focused{paperNativeDimensionFocus=token}
+            else if paperNativeDimensionFocus==token{paperNativeDimensionFocus=nil}
+        }).frame(minWidth:44,maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
     }
     private var paperExactDpiField:some View{
         let editing=Binding<String>(get:{paperDpiText},set:{new in
@@ -240,7 +325,7 @@ struct AdvancedPaperWorkspace:View{
         }.padding(.horizontal,7).frame(maxWidth:.infinity,minHeight:44).background(p.fill,in:RoundedRectangle(cornerRadius:11))
     }
     private func dismissDimensionKeyboard(){
-        paperDimensionFocus=nil
+        paperDimensionFocus=nil;paperNativeDimensionFocus=nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
     }
     private func setPaperDimensionDraft(width:Int,height:Int){
@@ -281,7 +366,7 @@ struct AdvancedPaperWorkspace:View{
     private func paperExitDecision()->PaperPreviewExitDecision?{
         let request=dimensionRequest
         guard paperEnabled,request.dirty else{return nil}
-        if paperDimensionFocus != nil{dismissDimensionKeyboard()}
+        if paperDimensionEditing{dismissDimensionKeyboard()}
         return .init(title:"Keep canvas changes?",message:"The proposed canvas size or print resolution is not applied yet.",canApply:dimensionsReady,apply:{
             guard request==dimensionRequest,dimensionsReady else{toast("The canvas or proposed dimensions changed. Review the current values.");return false}
             dismissDimensionKeyboard();return applyDimensions()
@@ -319,7 +404,11 @@ struct AdvancedPaperWorkspace:View{
             PaperCopy(value:paperSurfaceName(doc),size:13,bold:true,color:p.secondary)
                 .accessibilityValue(doc.transparentPaper==true ? "Stored background "+doc.background.uppercased():doc.background.uppercased())
                 .accessibilityIdentifier("paper-canvas-surface-name")
-        }.padding(.horizontal,24).padding(.vertical,14).accessibilityIdentifier("advanced-paper-viewport")
+        }.padding(.horizontal,24).padding(.vertical,14)
+            // Retain this real viewport marker while preserving the actual
+            // dimension, surface/RGB and native canvas child identifiers.
+            .accessibilityElement(children:.contain)
+            .accessibilityIdentifier("advanced-paper-viewport")
     }
     private func paperSurfaceName(_ doc:DrawingDocument)->String{
         if doc.transparentPaper==true{return "Transparent"}
@@ -454,7 +543,7 @@ struct AdvancedPaperWorkspace:View{
                 else if engine.setAdvancedPaperPreset(id,dpi:dpiInput){sync()}
                 else{toast("Preset exceeds the supported pixel dimensions at this DPI")}
             },metrics:metrics,id:"advanced-paper-size-preset")
-            if paperEnabled && paperDimensionFocus != nil && tab != .canvas{paperDimensionKeyboardDone}
+            if paperEnabled && paperDimensionEditing && tab != .canvas{paperDimensionKeyboardDone}
             HStack(spacing:4){
                 Text("W").font(.caption)
                 exactDimension("Width",value:widthBinding,id:"advanced-paper-width")

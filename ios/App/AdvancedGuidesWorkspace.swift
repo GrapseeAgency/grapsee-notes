@@ -24,6 +24,7 @@ struct AdvancedGuidesWorkspace:View{
     @Environment(\.advancedLayoutVisibility) private var layout
     @Environment(\.grapseePaperEnabled) private var paperEnabled
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var p:GrapseePaperPalette{.init(dark:scheme == .dark)}
     @State private var paperGuideDraft:AdvancedGuideState?
     @State private var paperGuideExpected:AdvancedGuideState?
@@ -145,7 +146,12 @@ struct AdvancedGuidesWorkspace:View{
         })
     }
     private var paperPerspectiveInputs:some View{
-        VStack(alignment:.leading,spacing:9){
+        // In the actual ordinary short landscape inspector, four 9pt
+        // noninteractive gaps leave Set guides 5.7pt below the viewport.
+        // Save 12pt here without shrinking any real 44pt action; retain
+        // the normal roomy/large-type and scrollable disclosure layouts.
+        let spacing:CGFloat=metrics.height<410 && dynamicTypeSize <= .large ? 6:9
+        return VStack(alignment:.leading,spacing:spacing){
             PaperAdvancedMenu(title:"Guide",items:perspectiveKinds,selection:actualPaperGuideDraft.perspectiveKind,label:{kind in kind=="one" ? "One-point":kind=="two" ? "Two-point":kind=="three" ? "Three-point":"Curved"},
                 id:"paper-guides-perspective-kind",choose:{kind in
                     editPaperGuide{$0.mode="perspective";$0.perspectiveKind=kind;$0.vanishingPoints=defaultVanishing(kind)}

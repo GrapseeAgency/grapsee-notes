@@ -78,6 +78,7 @@ class PaperActiveRecoveryDuplicateNativeTest {
             val interaction=screen.onNode(matcher,useUnmergedTree=true)
             screen.waitUntil(25000){exists(actionTag)}
             if(!shown(actionTag)||!full(actionTag)){
+                assertTrue("Read-only post-capture check must not scroll",retain)
                 interaction.performScrollTo();screen.waitForIdle()
             }
             exactOwner();await(actionTag);interaction.assertIsEnabled();assertTrue(full(actionTag))
@@ -88,37 +89,109 @@ class PaperActiveRecoveryDuplicateNativeTest {
             assertTrue(viewport.left<=local.left&&viewport.top<=local.top&&viewport.right>=local.right&&viewport.bottom>=local.bottom)
             val density=ctx.resources.displayMetrics.density
             assertTrue(local.width/density>=47.98f&&local.height/density>=47.98f)
-            val root=requireNotNull(inst.uiAutomation.rootInActiveWindow)
-            assertEquals(ctx.packageName,root.packageName?.toString())
-            val window=Rect();root.getBoundsInScreen(window)
-            val bounds=Rect(kotlin.math.round(window.left+local.left).toInt(),kotlin.math.round(window.top+local.top).toInt(),
-                kotlin.math.round(window.left+local.right).toInt(),kotlin.math.round(window.top+local.bottom).toInt())
-            assertTrue(window.contains(bounds)&&Rect(0,0,891,1980).contains(bounds))
-            val candidates=mutableListOf<AccessibilityNodeInfo>()
-            fun labels(a:AccessibilityNodeInfo):Boolean{
-                if(a.text?.toString()==label||a.contentDescription?.toString()==label)return true
-                return (0 until a.childCount).any{a.getChild(it)?.let(::labels)==true}
-            }
-            fun walk(a:AccessibilityNodeInfo){
-                val r=Rect();a.getBoundsInScreen(r)
-                if(a.isVisibleToUser&&a.isEnabled&&a.isClickable&&r==bounds&&labels(a))candidates.add(a)
-                for(i in 0 until a.childCount)a.getChild(i)?.let(::walk)
-            }
-            walk(root);assertEquals("Actual unique enabled native action $label in the real foreground dialog",1,candidates.size)
-            val native=Rect();candidates.single().getBoundsInScreen(native)
-            assertTrue(native.width()/density>=47.98f&&native.height()/density>=47.98f)
             fun rect(r:Rect)=org.json.JSONArray(listOf(r.left,r.top,r.right,r.bottom))
             fun composeRect(r:androidx.compose.ui.geometry.Rect)=org.json.JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            val modalBounds=currentModal.boundsInRoot
+            assertTrue(modalBounds.left==0f&&modalBounds.top==0f)
+            data class NativeReady(val windowId:Int,val window:Rect,val native:Rect)
+            val observations=org.json.JSONArray()
+            var stable:NativeReady?=null;var stableSince=0L;var stableSamples=0
+            var accepted:NativeReady?=null;var acceptedDuration=0L
+            val deadline=SystemClock.uptimeMillis()+12000L
+            fun exactRenderedOwner(){
+                exactOwner()
+                val m=node(modalTag).fetchSemanticsNode()
+                val sc=screen.onNode(scrollMatcher,useUnmergedTree=true).fetchSemanticsNode()
+                val a=interaction.fetchSemanticsNode()
+                assertEquals(modal.id,m.id);assertEquals(scroll.id,sc.id);assertEquals(n.id,a.id)
+                assertEquals(modalBounds,m.boundsInRoot);assertEquals(viewport,sc.boundsInRoot)
+                assertEquals(local,a.boundsInRoot);assertTrue(full(actionTag))
+                interaction.assertIsEnabled()
+            }
+            fun actualSample():NativeReady?{
+                exactRenderedOwner()
+                val root=inst.uiAutomation.rootInActiveWindow
+                val window=Rect();root?.getBoundsInScreen(window)
+                val pkg=root?.packageName?.toString()
+                val windowId=root?.windowId?:-1
+                val matches=pkg==ctx.packageName&&windowId>=0&&Rect(0,0,891,1980).contains(window)&&
+                    window.width()==kotlin.math.round(modalBounds.width).toInt()&&
+                    window.height()==kotlin.math.round(modalBounds.height).toInt()
+                val bounds=Rect(kotlin.math.round(window.left+local.left-modalBounds.left).toInt(),
+                    kotlin.math.round(window.top+local.top-modalBounds.top).toInt(),
+                    kotlin.math.round(window.left+local.right-modalBounds.left).toInt(),
+                    kotlin.math.round(window.top+local.bottom-modalBounds.top).toInt())
+                val candidates=mutableListOf<Rect>()
+                fun labels(a:AccessibilityNodeInfo):Boolean{
+                    if(a.text?.toString()==label||a.contentDescription?.toString()==label)return true
+                    return (0 until a.childCount).any{a.getChild(it)?.let(::labels)==true}
+                }
+                fun walk(a:AccessibilityNodeInfo){
+                    val r=Rect();a.getBoundsInScreen(r)
+                    if(a.isVisibleToUser&&a.isEnabled&&a.isClickable&&r==bounds&&labels(a))candidates.add(r)
+                    for(i in 0 until a.childCount)a.getChild(i)?.let(::walk)
+                }
+                if(matches&&window.contains(bounds)&&Rect(0,0,891,1980).contains(bounds))root?.let(::walk)
+                exactRenderedOwner()
+                observations.put(JSONObject().put("uptimeMillis",SystemClock.uptimeMillis())
+                    .put("rootPackage",pkg?:JSONObject.NULL).put("rootWindowId",windowId).put("rootBounds",rect(window))
+                    .put("rootMatchesModal",matches).put("expectedNativeBounds",rect(bounds))
+                    .put("candidates",org.json.JSONArray().also{array->candidates.forEach{array.put(rect(it))}})
+                    .put("actualSameOwnerAndRaw",true))
+                return if(matches&&candidates.size==1)NativeReady(windowId,window,candidates.single())else null
+            }
+            fun readinessProof()=JSONObject().put("dialogNodeId",modal.id).put("scrollNodeId",scroll.id)
+                .put("actionNodeId",n.id).put("tag",actionTag).put("label",label)
+                .put("modalBounds",composeRect(modalBounds)).put("scrollBounds",composeRect(viewport))
+                .put("actionBounds",composeRect(local)).put("observations",observations)
+                .put("acceptedWindowId",accepted?.windowId?:JSONObject.NULL)
+                .put("stableSamples",stableSamples).put("stableDurationMillis",acceptedDuration)
+            val name="$tag-$actionTag-ax-ready"
+            try{
+                while(SystemClock.uptimeMillis()<deadline){
+                    val sample=actualSample()
+                    val now=observations.getJSONObject(observations.length()-1).getLong("uptimeMillis")
+                    if(now>=deadline)break
+                    if(sample==null){stable=null;stableSince=0L;stableSamples=0}
+                    else if(sample!=stable){stable=sample;stableSince=now;stableSamples=1}
+                    else{
+                        stableSamples++
+                        if(stableSamples>=2&&now-stableSince>=160L){accepted=sample;acceptedDuration=now-stableSince;break}
+                    }
+                    SystemClock.sleep(120)
+                }
+                assertNotNull("Actual same foreground modal has no stable unique enabled native $label",accepted)
+            }catch(e:Throwable){
+                File(dir,"$name-failure.json").writeText(readinessProof().toString())
+                runCatching{
+                    val root=inst.uiAutomation.rootInActiveWindow
+                    val lines=StringBuilder("actual foreground package=${root?.packageName} windowId=${root?.windowId}\n")
+                    fun append(a:AccessibilityNodeInfo,depth:Int){
+                        if(depth>60)return;val r=Rect();a.getBoundsInScreen(r)
+                        lines.append("  ".repeat(depth)).append(a.className).append(" ").append(a.viewIdResourceName)
+                            .append(" bounds=").append(r.toShortString()).append(" text=").append(a.text)
+                            .append(" contentDescription=").append(a.contentDescription).append(" enabled=").append(a.isEnabled)
+                            .append(" visible=").append(a.isVisibleToUser).append(" clickable=").append(a.isClickable).append('\n')
+                        for(i in 0 until a.childCount)a.getChild(i)?.let{append(it,depth+1)}
+                    }
+                    root?.let{append(it,0)};File(dir,"$name-failure-hierarchy.txt").writeText(lines.toString())
+                }
+                throw e
+            }
+            val proved=requireNotNull(accepted);val window=proved.window;val native=proved.native
+            assertTrue(native.width()/density>=47.98f&&native.height()/density>=47.98f)
+            if(retain)File(dir,"$name.json").writeText(readinessProof().toString())
             val result=JSONObject().put("tag",actionTag).put("label",label).put("nodeId",n.id)
                 .put("density",density.toDouble()).put("semanticSize",org.json.JSONArray(listOf(n.size.width,n.size.height)))
                 .put("composeBounds",composeRect(local)).put("scrollBounds",composeRect(viewport))
-                .put("nativeBounds",rect(native)).put("windowBounds",rect(window))
+                .put("nativeBounds",rect(native)).put("windowBounds",rect(window)).put("nativeWindowId",proved.windowId)
                 .put("visibleEnabledUniqueNativeAction",true)
             if(retain){
                 val name="$tag-$actionTag-target"
                 capture(s,name);exactOwner()
                 assertEquals(result.toString(),measure(actionTag,label,false).toString())
-                result.put("nativeHierarchySHA256",sha(File(dir,"$name-hierarchy.txt").readBytes()))
+                result.put("axReadinessSHA256",sha(File(dir,"$tag-$actionTag-ax-ready.json").readBytes()))
+                    .put("nativeHierarchySHA256",sha(File(dir,"$name-hierarchy.txt").readBytes()))
                     .put("nativeScreenshotSHA256",sha(File(dir,"$name.png").readBytes()))
             }
             return result

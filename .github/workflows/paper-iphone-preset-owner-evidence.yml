@@ -1,0 +1,72 @@
+# Genuine noncanonical preset pending owner scope. No canonical or physical acceptance.
+name: Grapsee Paper iPhone preset pending-owner evidence
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-iphone-preset-owner-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  iphone:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-iphone-preset-owner-native]'))
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    steps:
+      - name: Initialize independent scoped paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'EVIDENCE=%s\nDERIVED=%s\n' "$RUNNER_TEMP/paper-iphone-preset-owner" "$RUNNER_TEMP/paper-iphone-preset-owner-derived" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/paper-iphone-preset-owner" "$RUNNER_TEMP/paper-iphone-preset-owner-derived"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test exact iPhone source
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tools/paper_iphone_preset_owner_source_proof.py > "$EVIDENCE/source-manifest-before.json"
+          printf 'sha=%s\n' "$GITHUB_SHA" > "$EVIDENCE/revision.txt"
+          xcodebuild -version | tee "$EVIDENCE/xcode-version.txt"
+          python3 -m unittest discover -s tools -p 'test_paper_iphone_preset_owner_receipt.py'
+          (cd ios; swift test) 2>&1 | tee "$EVIDENCE/core-tests.log"
+          printf '0\n' > "$EVIDENCE/core-status.txt"
+          DEVICE="$(xcrun simctl list devicetypes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in json.load(sys.stdin)["devicetypes"] if x["name"]=="iPhone 16"))')"
+          RUNTIME="$(xcrun simctl list runtimes --json | python3 -c 'import sys,json; print(next(x["identifier"] for x in reversed(json.load(sys.stdin)["runtimes"]) if x["isAvailable"] and x["name"].startswith("iOS")))')"
+          UDID="$(xcrun simctl create "Paper preset owner build" "$DEVICE" "$RUNTIME")"
+          trap 'xcrun simctl shutdown "$UDID" || true; xcrun simctl delete "$UDID" || true' EXIT
+          xcrun simctl boot "$UDID";xcrun simctl bootstatus "$UDID" -b
+          (cd ios; xcodebuild build-for-testing -project GrapseeNotes.xcodeproj -scheme GrapseeNotes -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES) 2>&1 | tee "$EVIDENCE/build.log"
+          xcrun simctl shutdown "$UDID";xcrun simctl delete "$UDID"
+          xcrun simctl list devices --json | python3 -c 'import sys,json; u=sys.argv[1]; assert not any(x["udid"]==u for xs in json.load(sys.stdin)["devices"].values() for x in xs); print(u)' "$UDID" > "$EVIDENCE/build-device-deleted.txt"
+          trap - EXIT
+          python3 tools/paper_draft_desk_code_proof.py "$DERIVED" "$EVIDENCE/build.log" > "$EVIDENCE/build-code.json"
+          python3 tools/paper_iphone_preset_owner_source_proof.py > "$EVIDENCE/source-manifest-after.json"
+          cmp "$EVIDENCE/source-manifest-before.json" "$EVIDENCE/source-manifest-after.json"
+      - name: Actual Light preset owner and saved drawing
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-iphone-preset-owner-case.sh Light
+      - name: Actual Dark preset owner and saved drawing
+        if: always() && !cancelled() && steps.build.conclusion == 'success'
+        timeout-minutes: 45
+        shell: bash
+        run: bash tools/paper-iphone-preset-owner-case.sh Dark
+      - name: Seal actual scoped preset owner evidence
+        if: always()
+        shell: bash
+        run: python3 tools/paper_iphone_preset_owner_receipt.py --evidence "$EVIDENCE" --revision "$GITHUB_SHA"
+      - name: Preserve genuine evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grapsee-paper-iphone-preset-owner-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paper-iphone-preset-owner/
+          if-no-files-found: error
+          retention-days: 7

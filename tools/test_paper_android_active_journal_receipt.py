@@ -124,6 +124,12 @@ class JournalReceiptTests(unittest.TestCase):
         f.write_text(actual);status.write_text("0\n")
         (self.d/"phase2-test.log").write_text(R.CLASS+":.\nTime: 2.0\nOK (1 test)\n")
         R.prove_transport(self.d)
+        # The real am instrument may concatenate the exact requested native
+        # class followed by a colon to the terminal record on the same line.
+        f.write_text(R.CLASS+":"+actual);status.write_text("1\n");R.prove_transport(self.d)
+        for wrong in ("com.grapsee.notes.OtherNativeTest:","prefix "," "+R.CLASS+":",R.CLASS+"::"):
+            f.write_text(wrong+actual)
+            with self.assertRaisesRegex(ValueError,"terminal record absent"):R.prove_transport(self.d)
         f.write_text("OK (1 test)\n")
         with self.assertRaisesRegex(ValueError,"unexpectedly succeeded"):R.prove_transport(self.d)
         f.write_text(actual);status.write_text("124\n")
@@ -151,6 +157,26 @@ class JournalReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"not absent"):self.verify_host()
         self.host();(self.d/"phase1-observer.log").write_text("ACTUAL_PRIVATE_READY_WAIT attempts=1 elapsedSeconds=0\n")
         with self.assertRaisesRegex(ValueError,"polling/terminal"):self.verify_host()
+    def test_future_current_desk_ready_sidecars_exact_raw_and_real_foreground(self):
+        paths=("phase2-desk-recovery-ready","phase2-desk-empty-ready")
+        for name,book,journal in ((paths[0],self.hs["afterB"],self.hs["journal"]),(paths[1],self.hs["final"],None)):
+            row=dict(actualRoute="DraftDesk",actualCurrentOwnerAndRead=True,actualActivityResumedAndFocused=True,
+                     actualRootWindowId=8,actualRootPackage=R.PKG,actualRootBounds=[0,0,891,1980],
+                     actualSamples=3,actualStableMillis=530,actualJournalSHA256=journal,
+                     actualNotebookSHA256=book,actualNoOtherCheckpoint=True)
+            write(self.d/(name+".json"),row)
+        self.assertEqual(len(R.prove_desk_readiness(self.d,self.hs)),2)
+        p=self.d/(paths[0]+".json");original=json.loads(p.read_bytes())
+        for k,v in (("actualRoute","Home"),("actualCurrentOwnerAndRead",False),("actualActivityResumedAndFocused",False),
+                    ("actualRootWindowId",-1),("actualRootPackage","com.example.other"),("actualRootBounds",[0,0,890,1980]),
+                    ("actualSamples",1),("actualStableMillis",499),("actualStableMillis",30001),
+                    ("actualJournalSHA256",None),("actualNotebookSHA256",self.hs["old"]),("actualNoOtherCheckpoint",False)):
+            write(p,dict(original,**{k:v}))
+            with self.assertRaises(ValueError):R.prove_desk_readiness(self.d,self.hs)
+        write(p,original);q=self.d/(paths[1]+".json");last=json.loads(q.read_bytes());write(q,dict(last,actualJournalSHA256=self.hs["journal"]))
+        with self.assertRaises(ValueError):R.prove_desk_readiness(self.d,self.hs)
+        q.unlink()
+        with self.assertRaises(ValueError):R.prove_desk_readiness(self.d,self.hs)
     def test_actual_native_log_two_pid_and_order(self):
         values=["actual phase1 fresh native Paper Light","touch home-new-note","touch editor-save","touch home-note-"+A,"touch detail-edit","touch editor-more","touch editor-recovery-status","actual phase1 stopped latest durable journal ready for host process stop",R.PHASE2[0],"touch active-recovery-later",R.PHASE2[1],"touch home-new-note","touch editor-save",R.PHASE2[2],"touch tab-more","touch paper-more-draft-desk","touch paper-draft-desk-active-review","touch active-recovery-resume",R.PHASE2[3],"touch editor-save",R.PHASE2[4]]
         lines=[f"{i+1} actual {x}" for i,x in enumerate(values)]

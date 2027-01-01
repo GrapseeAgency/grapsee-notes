@@ -64,6 +64,26 @@ class AssetReceiptTests(unittest.TestCase):
         for bad in ({**row,"suggestedHumanReadableName":stem+"-other"},{"suggestedHumanReadableName":name,"exportedFileName":"../actual.data"}):
             manifest([bad]);self.assertRaises(ValueError,r.package_attachment,self.d,stem)
         manifest([row,row]);self.assertRaises(ValueError,r.package_attachment,self.d,stem)
+    def test_selected_pack_exact_sdk_compatible_available_runtime_and_destination(self):
+        device="com.apple.CoreSimulator.SimDeviceType.iPhone-16"
+        devices={"devicetypes":[{"identifier":device,"name":"iPhone 16"}]}
+        def runtime(version,available=True):
+            return {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-"+version.replace(".","-"),"version":version,"isAvailable":available}
+        runs={"runtimes":[runtime("26.2"),runtime("18.5"),runtime("18.5.1"),runtime("18.5.2",False),runtime("18.4")]}
+        self.assertEqual(r.supported_pack_device("18.5\n",devices,runs),(device,runtime("18.5.1")["identifier"]))
+        for wrong in ({"runtimes":[runtime("26.2"),runtime("18.5",False)]},
+            {"runtimes":[runtime("18.5"),runtime("18.5")]},
+            {"runtimes":[{**runtime("18.5"),"identifier":runtime("26.2")["identifier"]}]}):
+            with self.assertRaises(ValueError):r.supported_pack_device("18.5",devices,wrong)
+        with self.assertRaises(ValueError):r.supported_pack_device("18.5",{"devicetypes":[]},runs)
+        udid=str(uuid.uuid4()).upper()
+        heading='Available destinations for the "NotesCore" scheme:\n'
+        row='{ platform:iOS Simulator, id:'+udid+', OS:18.5.1, name:iPhone 16 }\n'
+        self.assertEqual(r.actual_pack_destination(heading+row,udid,"18.5")["id"],udid)
+        for wrong in (heading+row.replace("18.5.1","26.2"),heading+row.replace("iPhone 16","iPhone 15"),
+            heading+row+row,'Ineligible destinations for the "NotesCore" scheme:\n'+row,
+            heading+'{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }\n'):
+            with self.assertRaises(ValueError):r.actual_pack_destination(wrong,udid,"18.5")
     def test_observer_only_exact_unique_regular_exports(self):
         container=self.d/"app";tmp=container/"tmp";tmp.mkdir(parents=True)
         out=self.d/"evidence";out.mkdir();folder=tmp/str(uuid.uuid4());folder.mkdir()

@@ -75,7 +75,7 @@ def prove_transport(d):
     require(status1 in {"0","1"} and not re.search(r"(?m)^OK \(\d+ tests?\)\s*$|FAILURES!!!|Tests run:|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED",first),"Phase1 unexpectedly succeeded/failed normally or local transport timed out")
     # Require genuine interrupted am instrument terminal output, not merely a
     # manufactured absent JUnit marker. Actual host death is separately proved.
-    require(re.search(r"(?m)^INSTRUMENTATION_CODE: -?\d+\s*$",first) and re.search(r"(?m)^INSTRUMENTATION_RESULT: shortMsg=(?:Process crashed[.]?|Process killed[.]?)\s*$",first),"Actual interrupted native transport terminal record absent")
+    require(re.search(r"(?m)^INSTRUMENTATION_CODE: -?\d+\s*$",first) and re.search(r"(?m)^(?:com[.]grapsee[.]notes[.]PaperActiveRecoveryNativeTest:)?INSTRUMENTATION_RESULT: shortMsg=(?:Process crashed[.]?|Process killed[.]?)\s*$",first),"Actual interrupted native transport terminal record absent")
     second=raw(d/"phase2-test.log")
     require(len(re.findall(r"(?m)^OK \(1 test\)\s*$",second))==1 and not re.search(r"FAILURES!!!|Tests run:|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED",second) and re.search(r"(?m)^"+re.escape(CLASS)+r":\.\s*$",second) and re.search(r"(?m)^Time: [0-9]+(?:\.[0-9]+)?\s*$",second),"Actual phase2 single native test not proven")
 
@@ -240,11 +240,30 @@ def prove_pre_action_read_identity(d,name,action,pid,record,private):
       x["privateSHA256"]==private and all(v is None or isinstance(v,str) and HEX.fullmatch(v) for v in x["privateSHA256"].values()),"Actual current pre-action exact private raw digests differ")
     return dict(sha256=digest(bytes_file(path)),proof=x)
 
+def prove_desk_readiness(d,hs):
+    keys={"actualRoute","actualCurrentOwnerAndRead","actualActivityResumedAndFocused",
+          "actualRootWindowId","actualRootPackage","actualRootBounds","actualSamples",
+          "actualStableMillis","actualJournalSHA256","actualNotebookSHA256","actualNoOtherCheckpoint"}
+    proof={}
+    for name,notebook,journal in (("phase2-desk-recovery-ready",hs["afterB"],hs["journal"]),
+                                  ("phase2-desk-empty-ready",hs["final"],None)):
+        path=d/(name+".json");x=obj(path)
+        require(set(x)==keys and x["actualRoute"]=="DraftDesk" and x["actualCurrentOwnerAndRead"] is True and
+                x["actualActivityResumedAndFocused"] is True and type(x["actualRootWindowId"]) is int and x["actualRootWindowId"]>=0 and
+                x["actualRootPackage"]==PKG and x["actualRootBounds"]==[0,0,891,1980] and
+                all(x[k] is True for k in ("actualNoOtherCheckpoint",)),"Actual stable current foreground Desk owner/route/window proof missing")
+        require(type(x["actualSamples"]) is int and x["actualSamples"]>=2 and type(x["actualStableMillis"]) is int and
+                500<=x["actualStableMillis"]<=30000,"Actual bounded current Desk readiness observation incomplete")
+        require(x["actualNotebookSHA256"]==notebook and x["actualJournalSHA256"]==journal,
+                "Actual current Desk readiness exact notebook/journal bytes differ")
+        proof[name]=dict(sha256=digest(bytes_file(path)),proof=x)
+    return proof
+
 def case(d,theme):
     guest=verify_guest(d,theme);ready,result,files,hs=prove_records(d)
     identity=prove_pre_action_read_identity(d,"phase2-pre-resume-read-identity.json","resume",result["pid"],strict_json(files["journal"]),
         {"notebook":hs["afterB"],"journal":hs["journal"],"explicit":None,"media":None})
-    return dict(passed=True,guest=guest,noteId=result["noteId"],draftId=result["draftId"],separateNoteId=result["bNoteId"],journalSessionId=ready["sessionId"],claimedSessionId=result["claimedSessionId"],sequence=result["sequence"],rawDigests=hs,observer=prove_host(d,guest,ready,result,files,hs),native=prove_native(d,theme,ready,result),preActionReadIdentity=identity,captures=captures(d))
+    return dict(passed=True,guest=guest,noteId=result["noteId"],draftId=result["draftId"],separateNoteId=result["bNoteId"],journalSessionId=ready["sessionId"],claimedSessionId=result["claimedSessionId"],sequence=result["sequence"],rawDigests=hs,observer=prove_host(d,guest,ready,result,files,hs),native=prove_native(d,theme,ready,result),preActionReadIdentity=identity,actualDeskReadiness=prove_desk_readiness(d,hs),captures=captures(d))
 
 def seal(root,revision):
     errors=[];cases={}

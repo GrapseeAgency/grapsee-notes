@@ -381,7 +381,18 @@ final class PaperBatchCJourneyUITests:XCTestCase {
         // Actual generated two document images passed through the native
         // scanner review, under separate DEBUG-only fixture argument.
         let title=el("note-title");title.tap();title.typeText("Scanner QA");title.typeText("\n")
-        action("editor-scan");wait("paper-scan-save");exactRenderedReview("Page 1 of 2, Colour, 0 degrees");capture("14a")
+        action("editor-scan");wait("paper-scan-save");exactRenderedReview("Page 1 of 2, Colour, 0 degrees")
+        // Exercise the actual same-page filter target before canonical
+        // capture, and restore the genuine initial Colour state. Complete
+        // visible/hittable native buttons and actual decoded image remain
+        // mandatory; no coordinate proxy or synthetic camera input.
+        action("paper-scan-filter-Original")
+        XCTAssertTrue(el("paper-scan-filter-Original").isSelected)
+        exactRenderedReview("Page 1 of 2, Original, 0 degrees")
+        action("paper-scan-filter-Colour")
+        XCTAssertTrue(el("paper-scan-filter-Colour").isSelected)
+        exactRenderedReview("Page 1 of 2, Colour, 0 degrees")
+        capture("14a")
         action("paper-scan-filter-Grey");XCTAssertTrue(el("paper-scan-filter-Grey").isSelected);exactRenderedReview("Page 1 of 2, Grey, 0 degrees")
         action("paper-scan-next");XCTAssertTrue(app.staticTexts["2 of 2"].waitForExistence(timeout:15))
         exactRenderedReview("Page 2 of 2, Colour, 0 degrees")

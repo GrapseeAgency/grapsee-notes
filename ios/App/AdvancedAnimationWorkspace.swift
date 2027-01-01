@@ -280,7 +280,8 @@ struct AdvancedAnimationWorkspace:View{
                 }else{ProgressView("Rendering actual frame…")}
             }.frame(width:max(1,width),height:max(1,height)).clipShape(RoundedRectangle(cornerRadius:5))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }.accessibilityIdentifier("advanced-animation-frame-preview")
+        }.accessibilityElement(children:.contain)
+            .accessibilityIdentifier("advanced-animation-frame-preview")
     }
     private func paperAnimationButton(_ glyph:String,_ title:String,_ id:String,selected:Bool=false,disabled:Bool=false,action:@escaping()->Void)->some View{
         Button(action:action){

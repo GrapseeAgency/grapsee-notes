@@ -465,7 +465,8 @@ class PaperDrawingNativeJourneyTest {
     }
     private data class NativeTransferTarget(val pkg:String,val window:Int,val bounds:android.graphics.Rect)
     private fun transferTarget(names:Set<String>,scopeSuffix:String?,directResourceId:String?,
-        packages:Set<String> = nativeDocumentsPackages,expectedNativeBounds:android.graphics.Rect?=null):NativeTransferTarget?{
+        packages:Set<String> = nativeDocumentsPackages,expectedNativeBounds:android.graphics.Rect?=null,
+        requiredRowResourceId:String?=null):NativeTransferTarget?{
         val root=inst.uiAutomation.rootInActiveWindow?:return null
         val pkg=root.packageName?.toString()?:return null
         if(pkg !in packages)return null
@@ -475,14 +476,18 @@ class PaperDrawingNativeJourneyTest {
             val n=queue.removeFirst()
             for(i in 0 until n.childCount)n.getChild(i)?.let(queue::addLast)
             if(!n.isVisibleToUser||!n.isEnabled||n.isEditable||
-                listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).none{label->names.any{it.equals(label,true)}})continue
+                listOfNotNull(n.text?.toString(),n.contentDescription?.toString()).none{label->
+                    names.any{if(requiredRowResourceId==null)it.equals(label,true)else it==label}})continue
             if(directResourceId!=null&&(n.viewIdResourceName!=directResourceId||!n.isClickable))continue
             var scope:AccessibilityNodeInfo?=n
             while(scope!=null&&scopeSuffix!=null&&scope.viewIdResourceName?.endsWith(scopeSuffix)!=true)scope=scope.parent
             if(scopeSuffix!=null&&scope==null)continue
             var row:AccessibilityNodeInfo?=n
-            while(row!=null&&!row.isClickable)row=row.parent
+            while(row!=null&&(if(requiredRowResourceId==null)!row.isClickable else row.viewIdResourceName!=requiredRowResourceId))row=row.parent
             if(row==null||!row.isEnabled||!row.isVisibleToUser)continue
+            if(requiredRowResourceId!=null&&(!row.isClickable||
+                row.parent?.viewIdResourceName!="$pkg:id/dir_list"||
+                row.actionList.none{it.id==AccessibilityNodeInfo.ACTION_CLICK}))continue
             val r=android.graphics.Rect();row.getBoundsInScreen(r)
             val min=48f*ctx.resources.displayMetrics.density-.1f
             val expected=expectedNativeBounds
@@ -1688,14 +1693,44 @@ class PaperDrawingNativeJourneyTest {
                         val captured=capture("advanced-scan-dialog-close");tap("advanced-scan-picker");captured
                     }else{tap("advanced-import-source-ocr");null}
                     screen.waitUntil(30000){inst.uiAutomation.rootInActiveWindow?.packageName?.toString() in nativeDocumentsPackages}
-                    val names=setOf(name,name.substringBeforeLast('.'))
-                    // Exact actual chosen row if Recent shows it; otherwise
-                    // open the real native Downloads drawer and select it.
-                    if(transferTarget(names,null,null)==null){
+                    val pkg=requireNotNull(inst.uiAutomation.rootInActiveWindow?.packageName?.toString())
+                    assertTrue(pkg in nativeDocumentsPackages)
+                    val names=setOf(name)
+                    fun exactListRow()=transferTarget(names,"/dir_list",null,setOf(pkg),requiredRowResourceId="$pkg:id/item_root")
+                    fun realListControl()=transferTarget(setOf("List view"),null,"$pkg:id/sub_menu_list",setOf(pkg))
+                    // Recent or Downloads may be a real Grid: the tile's
+                    // description is composite and its separate Preview is
+                    // not a file selection. Use only a genuine exact List row.
+                    if(exactListRow()==null){
                         transferPhysical(setOf("Show roots","Open navigation drawer"))
                         transferPhysical(setOf("Downloads"),"/drawer_roots")
                     }
-                    transferPhysical(names);await(ocr)
+                    var toggled=false;var previous:NativeTransferTarget?=null;var observedAt=0L;var settled:NativeTransferTarget?=null
+                    screen.waitUntil(25000){
+                        if(inst.uiAutomation.rootInActiveWindow?.packageName?.toString()!=pkg){
+                            previous=null;false
+                        }else{
+                            val row=exactListRow()
+                            if(row==null){
+                                previous=null
+                                if(!toggled)realListControl()?.let{actual->
+                                    assertEquals("Actual enabled List control still current",actual,realListControl())
+                                    transferNativeDiagnostic("scan-real-list-view-before-$name")
+                                    nativeTransferTouch(actual);toggled=true
+                                }
+                                false
+                            }else{
+                                val now=SystemClock.uptimeMillis()
+                                if(row!=previous){previous=row;observedAt=now;false}
+                                else if(now-observedAt<160L)false
+                                else{settled=row;true}
+                            }
+                        }
+                    }
+                    val selected=requireNotNull(settled)
+                    transferNativeDiagnostic("scan-exact-native-list-row-$name")
+                    assertEquals("Same exact full filename clickable List row before physical select",selected,exactListRow())
+                    nativeTransferTouch(selected);await(ocr)
                     screen.waitUntil(30000){runCatching{screen.onNodeWithContentDescription("Actual selected scan",useUnmergedTree=true).isDisplayed()}.getOrDefault(false)}
                     screen.onNodeWithContentDescription("Actual selected scan",useUnmergedTree=true).assertIsDisplayed()
                     return priorClose
@@ -1746,25 +1781,40 @@ class PaperDrawingNativeJourneyTest {
                 val field=screen.onNode(hasTestTag("paper-preset-name") and hasAnyAncestor(isDialog()),useUnmergedTree=true)
                 field.assertIsEnabled();field.performTouchInput{click()};field.assertIsFocused()
                 screen.waitUntil(12000){runCatching{field.fetchSemanticsNode().config[SemanticsProperties.Focused]&&field.isDisplayed()}.getOrDefault(false)}
-                // The actual modal may own the IME rather than the Activity.
-                // A hardware input method is allowed; never send Back merely
-                // because focus exists. Require the same real modal/edit after
-                // any actually visible keyboard is dismissed.
-                fun currentKeyboard():Boolean{var inset=false;s.onActivity{inset=it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime())==true}
-                    return inset||inst.uiAutomation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}}
+                // The actual modal owns its Done action and may also own the
+                // physical IME rather than the Activity. No synthetic Back or
+                // implicit Save: verify real focus and visible keyboard state.
+                val automation=inst.uiAutomation
+                val flags=automation.serviceInfo
+                flags.flags=flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                automation.serviceInfo=flags
+                fun currentKeyboard():Boolean{
+                    var inset=false
+                    s.onActivity{a->val wi=a.window.decorView.rootWindowInsets
+                        inset=wi?.isVisible(WindowInsets.Type.ime())==true||(wi?.getInsets(WindowInsets.Type.ime())?.bottom?:0)>0}
+                    return inset||automation.windows.any{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+                }
+                fun fieldFocused()=field.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused)==true
                 field.performTextReplacement(typed)
                 screen.waitUntil(15000){field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text==prefix}
                 assertEquals(prefix,field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
                 assertEquals(fixture,document(s))
-                if(currentKeyboard())shell("input keyevent 4")
+                field.performImeAction()
                 var keyboardHiddenSince=0L
-                screen.waitUntil(20000){if(currentKeyboard()){keyboardHiddenSince=0L;false}else{
+                screen.waitUntil(20000){if(currentKeyboard()||fieldFocused()){keyboardHiddenSince=0L;false}else{
                     val now=SystemClock.uptimeMillis();if(keyboardHiddenSince==0L)keyboardHiddenSince=now;now-keyboardHiddenSince>=500L
                 }}
-                field.assertIsDisplayed();assertEquals(prefix,field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                field.assertIsDisplayed();field.assertIsNotFocused()
+                assertEquals(prefix,field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                assertEquals("Actual Done did not save or mutate the drawing",fixture,document(s))
                 val save=screen.onNode(hasText("Save") and hasClickAction() and hasAnyAncestor(isDialog()),useUnmergedTree=false)
                 save.assertIsDisplayed();save.assertIsEnabled()
-                val real=save.fetchSemanticsNode();val bounds=real.boundsInRoot;val density=ctx.resources.displayMetrics.density
+                val cancel=screen.onNode(hasText("Cancel") and hasClickAction() and hasAnyAncestor(isDialog()),useUnmergedTree=false)
+                cancel.assertIsDisplayed();cancel.assertIsEnabled()
+                val cancelReal=cancel.fetchSemanticsNode();val cancelBounds=cancelReal.boundsInRoot;val density=ctx.resources.displayMetrics.density
+                assertTrue("Actual preset create Cancel hit target fully visible",cancelBounds.width>=cancelReal.size.width-1f&&cancelBounds.height>=cancelReal.size.height-1f)
+                assertTrue("Actual preset create Cancel at least48dp",cancelBounds.width/density>=47.98f&&cancelBounds.height/density>=47.98f)
+                val real=save.fetchSemanticsNode();val bounds=real.boundsInRoot
                 assertTrue("Actual preset create Save hit target fully visible",bounds.width>=real.size.width-1f&&bounds.height>=real.size.height-1f)
                 assertTrue("Actual preset create Save at least48dp",bounds.width/density>=47.98f&&bounds.height/density>=47.98f)
                 save.performTouchInput{click()}
@@ -1778,6 +1828,8 @@ class PaperDrawingNativeJourneyTest {
                 File(out,"diagnostic-drawing-preset-grapheme-cap-proof.txt").writeText("NONCANONICAL actual native typed existing120 UTF16 label cap: whole crossing artist emoji omitted, exact 119-unit prefix saved as a genuine new brush profile, all prior profiles and frames unchanged, actual advanced-header Back to Canvas and exact persisted GDRAW.")
             }catch(e:Throwable){
                 File(out,"diagnostic-preset-grapheme-cap-failure.txt").writeText(e.stackTraceToString()+System.lineSeparator()+runCatching{screen.onRoot(useUnmergedTree=true).printToString(maxDepth=60)}.getOrDefault("No hierarchy"))
+                runCatching{transferNativeDiagnostic("preset-create-failure-actual-window")}
+                runCatching{File(out,"diagnostic-preset-create-failure-actual-ime.txt").writeBytes(shell("dumpsys input_method"))}
                 inst.uiAutomation.takeScreenshot()?.let{b->try{File(out,"diagnostic-preset-grapheme-cap-failure.png").outputStream().use{b.compress(Bitmap.CompressFormat.PNG,100,it)}}finally{b.recycle()}}
                 throw e
             }

@@ -107,14 +107,27 @@ struct AdvancedImageEffectsWorkspace:View{
                         paperAdjustment("Warmth",\.temperature,id:"temperature")
                         PaperAdvancedPrimary(title:"Apply changes",id:"advanced-effects-adjust-apply",disabled:!paperEffectCanApply){commitDraft()}
                     }else{effectControls}
-                    DisclosureGroup(isExpanded:$paperMore){
-                        paperDetailedPixelTools
-                        libraryPanel.frame(minHeight:160)
-                        inspector.frame(minHeight:280)
-                        layerPanel
-                        if layout.bottom{footer}
-                    }label:{PaperCopy(value:"More image tools",size:13,bold:true,color:p.secondary).frame(minHeight:44)}
-                    .accessibilityIdentifier("paper-effects-more")
+                    // A real standalone disclosure header retains the 52pt
+                    // prior hit row. Expanded operations are native siblings,
+                    // so the header ID cannot overwrite their actual IDs.
+                    Button{paperMore.toggle()}label:{
+                        HStack{
+                            PaperCopy(value:"More image tools",size:13,bold:true,color:p.secondary)
+                            Spacer(minLength:4)
+                            Image(systemName:paperMore ? "chevron.down":"chevron.right")
+                                .font(.system(size:12,weight:.semibold)).foregroundStyle(p.action).accessibilityHidden(true)
+                        }.frame(maxWidth:.infinity,minHeight:52,alignment:.leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("paper-effects-more")
+                        .accessibilityLabel("More image tools").accessibilityValue(paperMore ? "Expanded":"Collapsed")
+                    if paperMore{
+                        VStack(alignment:.leading,spacing:8){
+                            paperDetailedPixelTools
+                            libraryPanel.frame(minHeight:160)
+                            inspector.frame(minHeight:280)
+                            layerPanel
+                            if layout.bottom{footer}
+                        }.padding(.top,8)
+                    }
                 }.padding(.horizontal,18).padding(.vertical,15)
             }.accessibilityIdentifier("advanced-effects-inspector")
         })
@@ -586,7 +599,8 @@ private struct PaperBeforeAfterPreview:View{
                 guard !Task.isCancelled,renderGeneration==generation else{return}
                 original=nil;edited=nil;failed=true;displayed=requested
             }
-        }.accessibilityIdentifier("paper-effects-before-after")
+        }.accessibilityElement(children:.contain)
+            .accessibilityIdentifier("paper-effects-before-after")
     }
     private func tag(_ value:String)->some View{
         Text(value).font(GrapseePaperTypography.font(11.5,bold:true)).foregroundStyle(.white)

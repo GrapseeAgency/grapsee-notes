@@ -95,10 +95,30 @@ class DuplicateReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"raw mismatch"):R.prove_host(self.d,self.guest,101,self.data,self.hs)
     def test_modal_geometry_both_real_distinct_full_actions(self):
         def action(tag,label,id,cy):
-            return dict(tag=tag,label=label,nodeId=id,density=2.25,semanticSize=[200,108],composeBounds=[20,cy,220,cy+108],scrollBounds=[0,0,720,934],nativeBounds=[105,552+cy,305,660+cy],windowBounds=[85,552,805,1486],visibleEnabledUniqueNativeAction=True,nativeHierarchySHA256="a"*64,nativeScreenshotSHA256="b"*64)
+            return dict(tag=tag,label=label,nodeId=id,density=2.25,semanticSize=[200,108],composeBounds=[20,cy,220,cy+108],scrollBounds=[0,0,720,934],nativeBounds=[105,552+cy,305,660+cy],windowBounds=[85,552,805,1486],nativeWindowId=12,visibleEnabledUniqueNativeAction=True,nativeHierarchySHA256="a"*64,nativeScreenshotSHA256="b"*64,axReadinessSHA256="c"*64)
         a=action("active-recovery-later","Later",3,600);z=action("active-recovery-discard","Discard recovery copy",4,720)
         row=dict(dialogNodeId=1,scrollNodeId=2,actualRetainedOwner=True,actualRawUnchangedBeforeTouch=True,other=a,selected=z)
         self.assertEqual(R.prove_modal_geometry(row,z["tag"]),row)
+        def sample(t):
+            return dict(uptimeMillis=t,rootPackage="com.grapsee.notes",rootWindowId=12,rootBounds=z["windowBounds"][:],
+                rootMatchesModal=True,expectedNativeBounds=z["nativeBounds"][:],candidates=[z["nativeBounds"][:]],actualSameOwnerAndRaw=True)
+        first=sample(100);first["candidates"]=[]
+        ready=dict(dialogNodeId=1,scrollNodeId=2,actionNodeId=4,tag=z["tag"],label=z["label"],modalBounds=[0,0,720,934],
+            scrollBounds=z["scrollBounds"],actionBounds=z["composeBounds"],observations=[first,sample(300),sample(500)],
+            acceptedWindowId=12,stableSamples=2,stableDurationMillis=200)
+        self.assertEqual(R.prove_ax_ready(ready,row,z),ready)
+        import copy
+        for key,mutation in (
+            ("wrong-window",lambda x:x["observations"][-1].update(rootWindowId=13)),
+            ("ambiguous",lambda x:x["observations"][-1]["candidates"].append(z["nativeBounds"])),
+            ("raw",lambda x:x["observations"][-1].update(actualSameOwnerAndRaw=False)),
+            ("short",lambda x:x.update(stableDurationMillis=159)),
+            ("different-action",lambda x:x.update(actionNodeId=5)),
+            ("wrong-root",lambda x:x["observations"][-1].update(rootBounds=[0,0,891,1980])),
+            ("non-continuous",lambda x:x["observations"][-2].update(candidates=[]))):
+            with self.subTest(ax=key):
+                broken=copy.deepcopy(ready);mutation(broken)
+                with self.assertRaises(ValueError):R.prove_ax_ready(broken,row,z)
         import copy
         for key,mutation in (("clipped",lambda x:x["selected"].update(nativeBounds=[105,1272,305,1326])),
            ("outside",lambda x:x["selected"].update(scrollBounds=[0,0,720,780])),

@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-c-native]') && !contains(github.event.head_commit.message, '[paper-batch-c-iphone-only]'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-c-native]') && !contains(github.event.head_commit.message, '[paper-batch-c-iphone-only]') && !contains(github.event.head_commit.message, '[paper-batch-c-iphone-scanner-only]'))
     runs-on: ubuntu-24.04
     # Thirteen genuine independent journeys keep their original 9min native
     # limits (117min total). Budget separate bounded boot, install, readiness,
@@ -380,12 +380,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   iphone:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-c-native]') && !contains(github.event.head_commit.message, '[paper-batch-c-android-only]'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[paper-batch-c-iphone-scanner-only]') || (contains(github.event.head_commit.message, '[paper-batch-c-native]') && !contains(github.event.head_commit.message, '[paper-batch-c-android-only]'))))
     runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
-        group: [writing, media, scanner]
+        group: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-c-iphone-scanner-only]') && '["scanner"]' || '["writing","media","scanner"]') }}
     # Each group builds exact source and runs only its named, independently
     # bounded native journeys. A group success is never scope completion.
     timeout-minutes: 285
@@ -608,7 +608,7 @@ jobs:
           retention-days: 1
   iphone-aggregate:
     needs: [iphone]
-    if: always() && !cancelled() && needs.iphone.result != 'skipped'
+    if: always() && !cancelled() && needs.iphone.result != 'skipped' && !(github.event_name == 'push' && contains(github.event.head_commit.message, '[paper-batch-c-iphone-scanner-only]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
