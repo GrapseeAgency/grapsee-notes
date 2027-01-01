@@ -4782,7 +4782,7 @@ private struct PaperNoteStickerPicker:View{
             if let category,!categories.contains(category){self.category=nil}
         }catch{
             guard active,owner==token,!Task.isCancelled else{return}
-            snapshot=nil;store=nil;loading=false;error="Installed stickers could not be read safely. Your note is unchanged."
+            snapshot=nil;store=nil;loading=false;self.error="Installed stickers could not be read safely. Your note is unchanged."
         }
     }
     @MainActor private func insert(_ entry:PaperAssetEntry,source:PaperAssetCatalogStore){
@@ -4799,7 +4799,7 @@ private struct PaperNoteStickerPicker:View{
                 if let failure=choose(art){error=failure}
             }catch{
                 guard active,owner==token else{return}
-                error="The selected sticker is unavailable or changed. Your note is unchanged."
+                self.error="The selected sticker is unavailable or changed. Your note is unchanged."
             }
         }
     }
@@ -5174,7 +5174,7 @@ struct PaperCatalogueCoverPicker:View{
             if let category,!categories.contains(category){self.category=nil}
         }catch{
             guard active,owner==token else{return}
-            store=nil;snapshot=nil;loading=false;error="Installed artwork could not be read safely."
+            store=nil;snapshot=nil;loading=false;self.error="Installed artwork could not be read safely."
         }
     }
     @MainActor private func apply(_ entry:PaperAssetEntry,source:PaperAssetCatalogStore){
@@ -5189,7 +5189,7 @@ struct PaperCatalogueCoverPicker:View{
                 if let failure=choose(cover,entry){error=failure}
             }catch{
                 guard active,owner==token else{return}
-                error="Selected artwork is unavailable or changed. The current choice is unchanged."
+                self.error="Selected artwork is unavailable or changed. The current choice is unchanged."
             }
         }
     }
