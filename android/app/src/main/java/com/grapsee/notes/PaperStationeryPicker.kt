@@ -6,6 +6,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -19,37 +22,57 @@ import java.io.File
 import java.time.*
 import org.json.JSONObject
 
-private fun stationeryStore(context:Context)=PaperStylePackStore(File(context.filesDir,"paper-stationery-packs"))
+private fun stationeryStore(context:Context)=PaperStylePackStore(File(context.filesDir,"paper-stationery-packs"),PaperIntegratedArt.open(context))
 @Composable internal fun PaperStationeryPicker(role:String,p:GrapseePaperPalette,onClose:()->Unit,choose:suspend(PaperStyleRow,ByteArray)->Boolean){
-    val context=LocalContext.current.applicationContext;val store=remember(context){stationeryStore(context)}
-    var revision by remember{mutableIntStateOf(0)};var query by remember{mutableStateOf("")};var category by remember{mutableStateOf("")}
+    val context=LocalContext.current.applicationContext
+    var revision by remember{mutableIntStateOf(0)};val store=remember(context,revision){stationeryStore(context)}
+    var query by remember{mutableStateOf("")};var category by remember{mutableStateOf("")}
     var selected by remember{mutableStateOf<PaperStyleRow?>(null)};var error by remember{mutableStateOf<String?>(null)}
     var busy by remember{mutableStateOf(false)};val scope=rememberCoroutineScope()
-    val all by produceState<List<PaperStyleRow>?>(null,revision){value=null;try{value=withContext(Dispatchers.IO){store.rows(role)}}catch(e:Exception){if(e is CancellationException)throw e;error="Installed stationery could not be read.";value=emptyList()}}
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null&&!busy){busy=true;scope.launch{try{
-       withContext(Dispatchers.IO){requireNotNull(context.contentResolver.openInputStream(uri)).use(store::install)};selected=null;revision++;error=null
-    }catch(e:CancellationException){throw e}catch(_:Exception){error="This is not a supported, intact Grapsee stationery pack. Earlier packs were kept."}finally{busy=false}}}}
-    val displayed by produceState<List<PaperStyleRow>>(emptyList(),all,category,query){
-        value=emptyList();val rows=all.orEmpty()
-        value=withContext(Dispatchers.Default){val words=query.trim().lowercase().split(Regex("\\s+")).filter{it.isNotEmpty()}
-            rows.filter{r->(category.isEmpty()||r.category==category)&&words.all{w->(listOf(r.title,r.category)+r.terms).any{w in it.lowercase()}}}}
+    val indexState=remember(store){mutableStateOf<PaperStationeryIndex?>(null)}
+    val all by indexState
+    LaunchedEffect(indexState){
+        try{indexState.value=withContext(Dispatchers.IO){val hints=context.assets.open("paper_asset_catalog/paper-asset-search-metadata-v1.json").use{PaperSearchHints.decode(it.readBytes())}
+            PaperStationeryIndex(store.rows(role),hints,store.missingDeliveryPacks())}}
+        catch(e:CancellationException){throw e}catch(_:Exception){error="The artwork library could not be opened."}
     }
-    PaperFullPageDialog(p,onClose){Column(Modifier.fillMaxSize().padding(16.dp)){
+    val displayState=remember(all,category,query){mutableStateOf<List<PaperStyleRow>?>(null)}
+    val displayed by displayState
+    LaunchedEffect(displayState){
+        val exact=all?:return@LaunchedEffect
+        displayState.value=withContext(Dispatchers.Default){exact.matching(query,role,category)}
+    }
+    PaperFullPageDialog(p,{if(!busy)onClose()}){Column(Modifier.fillMaxSize().padding(16.dp)){
         PaperText(if(role=="surface")"Writing paper" else "Widget styles",p,24f,true)
-        Row{PaperTextAction(p,"Back","style-back",!busy,onClose);PaperTextAction(p,"Install stationery pack","style-install",!busy){picker.launch(arrayOf("*/*"))}}
-        error?.let{PaperText(it,p,13f)};OutlinedTextField(query,{query=it;selected=null},label={Text("Search by subject, name or category")},singleLine=true)
-        val categories=remember(all){all.orEmpty().map{it.category}.distinct().sorted()}
-        LazyRow{items(listOf("")+categories){c->TextButton({category=c;selected=null}){Text(c.ifEmpty{"All"})}}}
-        if(all==null)PaperText("Reading installed styles…",p,14f)else if(displayed.isEmpty())PaperText(if(all.isNullOrEmpty())"Install an original Grapsee stationery pack to see its styles."else"No matching styles.",p,14f)
-        LazyColumn(Modifier.weight(1f)){items(displayed,key={it.id}){r->
-            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=!busy){selected=r}.padding(7.dp)){
-                PaperText(r.title,p,16f,bold=selected==r);Spacer(Modifier.width(6.dp));PaperText(r.category,p,12f)}
-        }}
-        val row=selected?.takeIf{it in displayed}
-        val preview by produceState<android.graphics.Bitmap?>(null,row){value=null;if(row!=null)value=withContext(Dispatchers.IO){store.bytes(row)?.let{b->BitmapFactory.decodeByteArray(b,0,b.size,BitmapFactory.Options().apply{inSampleSize=4})}}}
+        PaperTextAction(p,"Back","style-back",!busy,onClose)
+        error?.let{PaperText(it,p,13f);PaperTextAction(p,"Retry library","style-retry-error",!busy){error=null;selected=null;revision++}}
+        OutlinedTextField(query,{query=it;selected=null},label={Text("Describe what you are looking for")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth())
+        val categories=remember(all){all?.rows.orEmpty().map{it.category}.distinct().sorted()}
+        LazyRow{items(listOf("")+categories){c->TextButton({category=c;selected=null},enabled=!busy){Text(c.ifEmpty{"All"})}}}
+        if((all?.missing?:0)>0){PaperText("Some artwork is unavailable in this installation. Only verified styles are shown.",p,13f);PaperTextAction(p,"Retry library","style-retry",!busy){error=null;selected=null;revision++}}
+        val results=displayed
+        if(results==null)PaperText("Finding styles…",p,14f)else{
+            PaperText("${results.size} styles",p,12f,color=p.secondary)
+            if(results.isEmpty())PaperText("No matching styles.",p,14f)
+        }
+        LazyVerticalGrid(GridCells.Adaptive(106.dp),Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            gridItems(results.orEmpty(),key={it.id}){r->Column(Modifier.fillMaxWidth().background(if(r==selected)p.tint else p.surface).clickable(enabled=!busy){selected=r}.padding(7.dp)){
+                PaperDeliveredTile(r,r.title,r.width,r.height,p,Modifier.fillMaxWidth().aspectRatio(1f)){store.bytes(r)}
+                PaperText(r.title,p,13f,bold=selected==r,maxLines=3);PaperText(r.category,p,11f,maxLines=2)
+            }}
+        }
+        val row=selected?.takeIf{it in results.orEmpty()}
+        val previewState=remember(row){mutableStateOf<android.graphics.Bitmap?>(null)}
+        val preview by previewState
+        LaunchedEffect(previewState){
+            if(row!=null)try{previewState.value=withContext(Dispatchers.IO){store.bytes(row)?.let{b->BitmapFactory.decodeByteArray(b,0,b.size,BitmapFactory.Options().apply{inSampleSize=4})}}}
+            catch(e:CancellationException){throw e}catch(_:Exception){error="This artwork is unavailable."}
+        }
         if(row!=null){preview?.let{Image(remember(it){it.asImageBitmap()},row.title,Modifier.fillMaxWidth().height(110.dp),contentScale=ContentScale.Fit)}
-            PaperTextAction(p,"Use "+row.title,"style-apply",!busy&&preview!=null){busy=true;scope.launch{try{val b=withContext(Dispatchers.IO){requireNotNull(store.bytes(row))};if(choose(row,b))onClose()else error="This selection changed. Open it again."}
-                 catch(e:CancellationException){throw e}catch(_:Exception){error="The original artwork is no longer available."}finally{busy=false}}}}
+            PaperTextAction(p,"Use "+row.title,"style-apply",!busy&&preview!=null){busy=true;scope.launch{try{
+                 val b=withContext(Dispatchers.IO){requireNotNull(store.bytes(row))}
+                 if(selected==row&&row in displayed.orEmpty()&&choose(row,b))onClose()else error="This selection changed. Open it again."
+                 }catch(e:CancellationException){throw e}catch(_:Exception){error="The original artwork is no longer available."}finally{busy=false}}}}
     }}
 }
 @Composable internal fun PaperSurfaceChooser(m:NotesModel,d:Draft,owner:Any,p:GrapseePaperPalette){
@@ -99,7 +122,7 @@ private data class DeskSelection(val id:String,val sha:String,val purpose:String
         manualRaw=raw;panel="";return true
     }
     val live=loaded
-    if(live==null){PaperText("Loading widget artwork, or its pack is no longer installed.",p,13f)
+    if(live==null){PaperText("Loading widget artwork, or this style is currently unavailable.",p,13f)
        PaperTextAction(p,"Remove selected widget","desk-style-clear-missing",enabled){save(null)};return}
     if(live.row.purpose?.startsWith("record-")==true){
         PaperDeskRecordsTile(m,p,live.row,live.art,selection.cfg.noteId,

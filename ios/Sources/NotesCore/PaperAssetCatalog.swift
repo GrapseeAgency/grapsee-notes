@@ -176,6 +176,21 @@ actor PaperAssetPreviewLanes {
         }
         return try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
     }
+    /// Use the SAME two permits for async native original/store reads and
+    /// bounded thumbnail decode. No view can enqueue unbounded full images.
+    func runAsync<T:Sendable>(_ work:@escaping @Sendable ()async throws->T)async throws->T{
+        let id=UUID()
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<Void,Error>) in
+                if Task.isCancelled{continuation.resume(throwing:CancellationError());return}
+                if active<2{active+=1;continuation.resume()}
+                else{waiting.append(.init(id:id,continuation:continuation))}
+            }
+        },onCancel:{Task{await self.cancelWaiter(id)}})
+        defer{release()}
+        try Task.checkCancellation();let result=try await work();try Task.checkCancellation();return result
+    }
     private func cancelWaiter(_ id:UUID){
         guard let index=waiting.firstIndex(where:{$0.id==id}) else{return}
         waiting.remove(at:index).continuation.resume(throwing:CancellationError())
@@ -298,26 +313,42 @@ private func writeNewAsset(_ url:URL,_ data:Data)throws{
 /// and validated against its exact manifest bytes. Selected covers and
 /// stickers embed verified PNGs, not pack paths.
 final class PaperAssetCatalogStore:@unchecked Sendable {
-    private struct Location {let entry:PaperAssetEntry;let directory:URL?}
+    private struct Location {let entry:PaperAssetEntry;let directory:URL?;var wire:PaperCompleteArtworkCatalog.Wire?=nil;var offset:UInt64=0}
+    private struct BuiltInPack{let manifest:AssetPackManifest;let wire:PaperCompleteArtworkCatalog.Wire;let start:UInt64}
     private struct Index {let snapshot:PaperAssetCatalogSnapshot;let locations:[String:[Location]]}
     private static let lock=NSRecursiveLock()
     private let root:URL, bundledDirectory:URL
     private let starter:AssetPackManifest
+    private let complete:PaperCompleteArtworkCatalog?
+    private let builtInPacks:[BuiltInPack]
+    var includesCompleteArtwork:Bool{complete != nil}
     private let searchHints:PaperSearchHints
     private let availableManifest:Data?
     private let usableBytes:(URL)throws->Int64
     private var index:Index?
     static let magic=Data("GRAPSEE-PAPER-PACK\n".utf8)
 
-    init(root:URL,bundledDirectory:URL,availableManifest:Data?=nil,searchHints:PaperSearchHints = .empty,usableBytes:@escaping(URL)throws->Int64={url in
+    init(root:URL,bundledDirectory:URL,availableManifest:Data?=nil,searchHints:PaperSearchHints = .empty,complete:PaperCompleteArtworkCatalog?=nil,usableBytes:@escaping(URL)throws->Int64={url in
         let attrs=try FileManager.default.attributesOfFileSystem(forPath:url.path)
         guard let free=attrs[.systemFreeSize] as? NSNumber else{throw rejectAsset("Could not check local storage.")}
         return free.int64Value
     })throws{
-        self.searchHints=searchHints;self.root=root;self.bundledDirectory=bundledDirectory;self.availableManifest=availableManifest;self.usableBytes=usableBytes
+        self.searchHints=searchHints;self.root=root;self.bundledDirectory=bundledDirectory;self.availableManifest=availableManifest;self.usableBytes=usableBytes;self.complete=complete
         guard let data=try readPrivateRegularFile(bundledDirectory.appendingPathComponent("manifest.json"),maximumBytes:PaperAssetPackLimits.manifestBytes) else{throw rejectAsset("Bundled asset catalog is missing.")}
         starter=try assetManifest(data)
         guard starter.id=="starter" else{throw rejectAsset("Invalid bundled catalog identity.")}
+        var packs=[BuiltInPack]()
+        if let complete{
+            for wire in complete.files(.compatibility){
+                let (raw,start)=try complete.header(wire,magic:Self.magic,limit:PaperAssetPackLimits.manifestBytes)
+                let m=try assetManifest(raw)
+                guard m.id==wire.id,m.digest==wire.manifestSHA256,m.entries.count==wire.entries,
+                      start+UInt64(m.byteCount)==UInt64(wire.bytes) else{throw rejectAsset("Invalid bundled artwork wire.")}
+                packs.append(BuiltInPack(manifest:m,wire:wire,start:start))
+            }
+            guard packs.count==55 else{throw rejectAsset("Complete built-in artwork is unavailable.")}
+        }
+        builtInPacks=packs
     }
     private static let bundledSearchHints:PaperSearchHints = {
         guard let base=Bundle.main.resourceURL,let raw=try? readPrivateRegularFile(base.appendingPathComponent("PaperAssets/paper-asset-search-metadata-v1.json"),maximumBytes:8*1024*1024) else{return .empty}
@@ -343,13 +374,25 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
                 sourceSHA256:r.sha,sourceName:r.title,sha256:r.sha,width:r.width,height:r.height,byteCount:r.byteCount)
         },hints)
     }
+    static func styleCategory(_ value:String)->String{
+        value.lowercased(with:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"[^a-z0-9]+",with:"-",options:.regularExpression).trimmingCharacters(in:CharacterSet(charactersIn:"-"))
+    }
+    /// Search projection only: immutable style rows still use their actual
+    /// native wire and matched digest for access. No synthetic image entry.
+    static func styleSearch(_ rows:[PaperStyleRow],hints provided:PaperSearchHints?=nil)->PaperSearchIndex{
+        let hints=provided ?? bundledSearchHints
+        return PaperSearchIndex(rows.map{r in
+            PaperAssetEntry(id:r.id,title:r.title,category:styleCategory(r.category),roles:[r.role],
+                sourceSHA256:r.sha,sourceName:r.title,sha256:r.sha,width:r.pixels.first ?? 0,height:r.pixels.last ?? 0,byteCount:r.bytes)
+        },hints)
+    }
     static func open()throws->PaperAssetCatalogStore{
         guard let bundle=Bundle.main.resourceURL else{throw rejectAsset("Bundled asset catalog is missing.")}
         let assets=bundle.appendingPathComponent("PaperAssets",isDirectory:true)
         let base=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
         let available=try readPrivateRegularFile(assets.appendingPathComponent("available-packs.json"),maximumBytes:PaperAssetPackLimits.manifestBytes)
         return try PaperAssetCatalogStore(root:base.appendingPathComponent("paper-asset-packs",isDirectory:true),
-          bundledDirectory:assets.appendingPathComponent("starter",isDirectory:true),availableManifest:available,searchHints:bundledSearchHints)
+          bundledDirectory:assets.appendingPathComponent("starter",isDirectory:true),availableManifest:available,searchHints:bundledSearchHints,complete:try PaperCompleteArtworkCatalog.app())
     }
     private func locked<T>(_ action:()throws->T)rethrows->T{
         Self.lock.lock();defer{Self.lock.unlock()};return try action()
@@ -366,22 +409,31 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
         let available=try availablePacks(availableManifest)
         let knownById=Dictionary(uniqueKeysWithValues:available.map{($0.id,$0)})
         var locations=[String:[Location]](),order=[String](),statuses=[starter.status(true)]
-        func append(_ m:AssetPackManifest,_ directory:URL?)throws{
+        func append(_ m:AssetPackManifest,_ directory:URL?,wire:PaperCompleteArtworkCatalog.Wire?=nil,start:UInt64=0)throws{
             for e in m.entries{
                 if let prior=locations[e.id]?.first,prior.entry != e {throw rejectAsset("Conflicting asset identity.")}
             }
+            var offset=start
             for e in m.entries{
                 if locations[e.id]==nil{order.append(e.id)}
-                locations[e.id,default:[]].append(Location(entry:e,directory:directory))
+                locations[e.id,default:[]].append(Location(entry:e,directory:directory,wire:wire,offset:offset))
+                if wire != nil{offset+=UInt64(e.byteCount)}
             }
         }
         try append(starter,nil)
+        for pack in builtInPacks {
+            try append(pack.manifest,nil,wire:pack.wire,start:pack.start)
+            statuses.append(pack.manifest.status(true))
+        }
+        let builtInIDs=Set(builtInPacks.map{$0.manifest.id})
         if try pathInformation(root) != nil{
             guard try ownedDirectory(root) else{throw rejectAsset("Asset storage is unreadable.")}
             let dirs=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).filter{$0.lastPathComponent.hasPrefix("pack-")}.sorted{$0.lastPathComponent<$1.lastPathComponent}
             for dir in dirs{
                 let id=String(dir.lastPathComponent.dropFirst(5))
                 guard packID(id),id != "starter" else{throw rejectAsset("Invalid installed pack path.")}
+                // The signed built-in copy is authoritative; retain older local bytes, never remove them implicitly.
+                if builtInIDs.contains(id){continue}
                 var digest:String?
                 do{
                     let art=dir.appendingPathComponent("art",isDirectory:true)
@@ -408,7 +460,7 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
                 }
             }
         }
-        for known in available where !statuses.contains(where:{$0.id==known.id}){statuses.append(known)}
+        for known in available where !statuses.contains(where:{$0.id==known.id}) && !(complete?.supersededIDs.contains(known.id) ?? false){statuses.append(known)}
         return Index(snapshot:PaperAssetCatalogSnapshot(items:order.compactMap{locations[$0]?.first?.entry},packs:statuses,hints:searchHints),locations:locations)
     }
     func snapshot()throws->PaperAssetCatalogSnapshot{
@@ -419,6 +471,12 @@ final class PaperAssetCatalogStore:@unchecked Sendable {
             let current:Index
             if let index{current=index}else{current=try scan();index=current}
             for loc in current.locations[entry.id] ?? [] where loc.entry==entry{
+                if let wire=loc.wire,let complete{
+                    // Never substitute a low-quality or different source. The exact
+                    // signed leaf must still pass original content and PNG checks.
+                    if let data=try? complete.leaf(wire,offset:loc.offset,count:entry.byteCount,sha:entry.sha256),exactAssetBytes(entry,data){return data}
+                    continue
+                }
                 let dir=loc.directory ?? bundledDirectory
                 let art=dir.appendingPathComponent("art",isDirectory:true)
                 guard (try? ownedDirectory(dir))==true,(try? ownedDirectory(art))==true else{continue}

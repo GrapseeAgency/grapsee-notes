@@ -19,7 +19,7 @@ class PaperSearchHints private constructor(internal val rows:Map<String,Row>,int
    val rows=HashMap<String,Row>();val entries=root.getJSONArray("entries");require(entries.length()<=32768)
    for(i in 0 until entries.length()){val e=entries.getJSONObject(i);keys(e,"id","sourceSHA256","category","roles","terms")
     val id=txt(e.get("id"),128);val sha=txt(e.get("sourceSHA256"),64);val cat=txt(e.get("category"),64);val rs=texts(e.getJSONArray("roles"),3,8).toSet()
-    require(id.matches(Regex("[a-z0-9][a-z0-9:_-]{0,127}"))&&sha.matches(Regex("[0-9a-f]{64}"))&&cat.matches(Regex("[a-z0-9][a-z0-9-]{0,63}"))&&rs.all{it in setOf("sticker","folder","cover")})
+    require(id.matches(Regex("[a-z0-9][a-z0-9:_-]{0,127}"))&&sha.matches(Regex("[0-9a-f]{64}"))&&cat.matches(Regex("[a-z0-9][a-z0-9-]{0,63}"))&&rs.all{it in setOf("sticker","folder","cover","widget","surface")})
     require(rows.put(id,Row(sha,cat,rs,texts(e.getJSONArray("terms"),32,256)))==null)
    };return PaperSearchHints(rows,aliases)
   }

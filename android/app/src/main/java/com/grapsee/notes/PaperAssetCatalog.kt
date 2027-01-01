@@ -124,13 +124,21 @@ class PaperAssetCatalogStore(
     private val bundledOpen:(String)->InputStream,
     private val availableManifest:ByteArray?=null,
     private val searchHints:PaperSearchHints=PaperSearchHints.empty,
-    private val usableBytes:(Path)->Long={Files.getFileStore(it).usableSpace}
+    private val usableBytes:(Path)->Long={Files.getFileStore(it).usableSpace},
+    private val delivered:PaperIntegratedArt?=null
 ) {
     constructor(root:Path,bundledManifest:ByteArray,bundledOpen:(String)->InputStream,availableManifest:ByteArray?,usableBytes:(Path)->Long):this(root,bundledManifest,bundledOpen,availableManifest,PaperSearchHints.empty,usableBytes)
-    private data class Location(val entry:PaperAssetEntry,val pack:Path?)
+    private data class Location(val entry:PaperAssetEntry,val pack:Path?,val wire:PaperIntegratedArt.Wire?=null,val offset:Long=0)
     private data class Index(val snapshot:PaperAssetCatalogSnapshot,val locations:Map<String,List<Location>>)
     private var index:Index?=null
     private val starter=assetManifest(bundledManifest).also{require(it.id=="starter")}
+    private data class DeliveredPack(val manifest:AssetPackManifest,val wire:PaperIntegratedArt.Wire,val start:Long)
+    private val deliveredPacks by lazy { delivered?.wires("compatibility").orEmpty().mapNotNull{wire->runCatching{
+        val (raw,start)=wire.header(magic,PaperAssetPackLimits.manifestBytes);val manifest=assetManifest(raw)
+        require(wire.spec.filename==manifest.id+".gpaperpack"&&manifest.entries.size==wire.spec.entries&&start+manifest.byteCount==wire.spec.bytes)
+        DeliveredPack(manifest,wire,start)
+    }.getOrNull()} }
+    internal fun missingDeliveryPacks():Int=delivered?.missing("compatibility",deliveredPacks.size)?:0
     private fun ensureRoot(){
         if(Files.exists(root,NOFOLLOW_LINKS)){if(!ownedDirectory(root))throw IOException("Asset storage is unreadable.")}
         else{Files.createDirectories(root);if(!ownedDirectory(root))throw IOException("Asset storage is unreadable.")}
@@ -170,12 +178,23 @@ class PaperAssetCatalogStore(
             m.entries.forEach{locations.getOrPut(it.id){mutableListOf()}.add(Location(it,dir))}
         }
         append(starter,null)
+        for(p in deliveredPacks){
+            val known=knownById[p.manifest.id];require(known?.manifestSha256==p.manifest.digest)
+            var at=p.start
+            for(e in p.manifest.entries){
+                val list=locations.getOrPut(e.id){mutableListOf()}
+                require(list.firstOrNull()?.entry?.let{it==e}!=false)
+                list.add(Location(e,null,p.wire,at));at+=e.byteCount
+            }
+            statuses[p.manifest.id]=p.manifest.status(true)
+        }
         // Read-only snapshot never creates or rewrites user directories.
         if(Files.exists(root,NOFOLLOW_LINKS)){
             if(!ownedDirectory(root))throw IOException("Asset storage is unreadable.")
             Files.newDirectoryStream(root,"pack-*").use{dirs->dirs.toList().sortedBy{it.fileName.toString()}.forEach{dir->
                 val id=dir.fileName.toString().removePrefix("pack-")
                 if(!packId(id)||id=="starter")throw IOException("Invalid installed pack path.")
+                if(statuses[id]?.bundled==true)return@forEach
                 var digest:String?=null
                 try{
                     if(!ownedDirectory(dir)||!ownedDirectory(dir.resolve("art")))throw IOException("Installed asset folder is unreadable.")
@@ -212,7 +231,8 @@ class PaperAssetCatalogStore(
         val list=(index?:scan().also{index=it}).locations[entry.id].orEmpty().filter{it.entry==entry}
         for(loc in list){
             val bytes=runCatching{
-                if(loc.pack==null)bundledOpen(entry.sha256+".png").use{src->
+                if(loc.wire!=null)loc.wire.leaf(loc.offset,entry.byteCount,entry.sha256)
+                else if(loc.pack==null)bundledOpen(entry.sha256+".png").use{src->
                     readAssetBytes(src,entry.byteCount).also{if(src.read()!=-1)throw IOException("Unexpected asset bytes.")}
                 }
                 else{
@@ -359,7 +379,7 @@ class PaperAssetCatalogStore(
                 // Android FileStore access always throws SecurityException.
                 // Measure actual app-available bytes on our exact privately
                 // owned directory, after ensureRoot, with the native API.
-                usableBytes={ownedPrivatePath->StatFs(ownedPrivatePath.toString()).availableBytes})
+                usableBytes={ownedPrivatePath->StatFs(ownedPrivatePath.toString()).availableBytes},delivered=PaperIntegratedArt.open(context))
         }
     }
 }

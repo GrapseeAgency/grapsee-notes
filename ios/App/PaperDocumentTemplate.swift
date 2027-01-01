@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 // The visual groups are shared by native preview, writer and reader. Each
 // field is supplied by its owner; this layout never persists a second text copy.
@@ -606,34 +607,103 @@ struct PaperOwnedIconPicker:View{
 enum PaperLocalStyles{
     static let store:PaperStylePackStore?=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first.map{PaperStylePackStore(directory:$0.appendingPathComponent("GrapseePaper/Styles",isDirectory:true))}
 }
-/// This chooser enumerates verified manifest records only. At most one genuine
-/// file is opened for preview at once; selecting a text search result does not
-/// apply it. User-picked packs remain in app-private storage, without network.
+/// Legacy pack management is confined to Settings. Built-in resources are
+/// signed, read-only and automatically browsable; an old local copy can never
+/// replace them or cause deletion of embedded note artwork.
 private struct PaperLocalPackInventory:View{
     let heading:String
     let inventory:[String:Bool]
+    let bundled:Set<String>
     let close:()->Void
     let remove:(String)->Void
     @State private var confirm:String?
     var body:some View{
         NavigationStack{
             List{
-                Section{Text("Optional artwork stays in local storage. Import a matching file from Files after receiving the artwork collection. A listing alone does not mean the artwork is installed. Existing notes keep their selected images. Missing widget artwork requires reinstalling its pack or choosing another style.").font(.footnote)}
+                Section{Text("Included collections are read-only. Personal local collections can be removed without changing artwork already embedded in notes.").font(.footnote)}
                 ForEach(inventory.keys.sorted(),id:\.self){key in
                     VStack(alignment:.leading,spacing:5){
                         Text(key).font(.subheadline).textSelection(.enabled)
-                        HStack{Text(inventory[key]==true ? "Installed":"Not installed").font(.caption)
+                        HStack{Text(bundled.contains(key) ? "Included in app" : inventory[key]==true ? "Local collection":"Unavailable in this build").font(.caption)
                             Spacer()
-                            if inventory[key]==true{Button("Remove",role:.destructive){confirm=key}.buttonStyle(.borderless).frame(minHeight:44)}
+                            if inventory[key]==true && !bundled.contains(key){Button("Remove",role:.destructive){confirm=key}.buttonStyle(.borderless).frame(minHeight:44)}
                         }
                     }
                 }
             }.navigationTitle(heading).toolbar{ToolbarItem(placement:.cancellationAction){Button("Close",action:close)}}
-            .confirmationDialog("Remove locally installed artwork?",isPresented:Binding(get:{confirm != nil},set:{if !$0{confirm=nil}}),titleVisibility:.visible){
-                if let id=confirm{Button("Remove pack",role:.destructive){confirm=nil;remove(id)}}
+            .confirmationDialog("Remove personal artwork collection?",isPresented:Binding(get:{confirm != nil},set:{if !$0{confirm=nil}}),titleVisibility:.visible){
+                if let id=confirm,!bundled.contains(id){Button("Remove collection",role:.destructive){confirm=nil;remove(id)}}
                 Button("Cancel",role:.cancel){confirm=nil}
             }
         }
+    }
+}
+/// Only used by the existing Settings > Storage sheet, never a picker.
+struct PaperLegacyArtworkSettings:View{
+    let p:GrapseePaperPalette
+    @State private var catalog:PaperAssetCatalogStore?
+    @State private var kind:String?,inventory=[String:Bool](),bundled=Set<String>(),problem=""
+    @State private var complete=false
+    var body:some View{
+        VStack(alignment:.leading,spacing:12){
+            Text("Artwork library").font(.headline)
+            Text(complete ? "Included artwork is ready offline. No collection import is required.":"This app build does not have the complete built-in artwork library.").font(.footnote)
+            Button("Manage personal sticker and folder collections"){kind="compatibility"}.disabled(catalog==nil).frame(minHeight:44)
+            Button("Review original cover collections"){loadInventory("cover")}.frame(minHeight:44)
+            Button("Review stationery collections"){loadInventory("style")}.frame(minHeight:44)
+            if !problem.isEmpty{Text(problem).font(.footnote).foregroundStyle(p.destructive)}
+        }.task{do{
+            let store=try await Task.detached(priority:.utility){try PaperAssetCatalogStore.open()}.value
+            guard !Task.isCancelled else{return};catalog=store;complete=store.includesCompleteArtwork
+        }catch{problem="Artwork library could not be read safely."}}
+        .sheet(isPresented:Binding(get:{kind != nil},set:{if !$0{kind=nil}})){
+            if kind=="compatibility",let catalog{PaperAssetPackManager(store:catalog,close:{kind=nil})}
+            else if let current=kind{PaperLocalPackInventory(heading:current=="cover" ? "Original covers":"Stationery",inventory:inventory,bundled:bundled,close:{kind=nil},remove:{id in
+                guard !bundled.contains(id) else{return}
+                Task{do{
+                    if current=="cover",let store=PaperOriginalCoverLibrary.store{try await store.remove(pack:id);inventory=try await store.packInventory()}
+                    if current=="style",let store=PaperLocalStyles.store{try await store.remove(pack:id);inventory=try await store.packInventory()}
+                }catch{problem="Could not remove the personal collection."}}
+            })}
+        }
+    }
+    private func loadInventory(_ selected:String){Task{do{
+        if selected=="cover",let store=PaperOriginalCoverLibrary.store{inventory=try await store.packInventory();bundled=try await store.builtInPackIDs()}
+        else if selected=="style",let store=PaperLocalStyles.store{inventory=try await store.packInventory();bundled=try await store.builtInPackIDs()}
+        else{throw NotesError.invalidMetadata};kind=selected
+    }catch{problem="Could not check the artwork library."}}}
+}
+private struct PaperGalleryNativeThumbnail:@unchecked Sendable{let image:UIImage}
+private struct PaperGalleryThumbnail<Row:Hashable & Sendable>:View{
+    let row:Row
+    let load:@Sendable(Row)async throws->Data?
+    let p:GrapseePaperPalette
+    @State private var image:UIImage?
+    @State private var shown:Row?
+    @State private var failed=false
+    var body:some View{
+        ZStack{
+            RoundedRectangle(cornerRadius:10).fill(p.fill)
+            if shown==row,let image{Image(uiImage:image).resizable().scaledToFit().padding(4).accessibilityHidden(true)}
+            else if shown==row && failed{GrapseePaperIcon(name:"Image",size:20,color:p.secondary).accessibilityLabel("Artwork unavailable")}
+            else{ProgressView().accessibilityLabel("Loading artwork")}
+        }.frame(width:72,height:64).task(id:row){let expected=row;image=nil;shown=nil;failed=false
+            do{
+                let result=try await PaperAssetPreviewLanes.shared.runAsync{
+                    guard let bytes=try await load(expected) else{throw NotesError.invalidMetadata}
+                    try Task.checkCancellation()
+                    let worker=Task.detached(priority:.utility){()->PaperGalleryNativeThumbnail? in
+                        try Task.checkCancellation()
+                        guard let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+                              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:240,kCGImageSourceShouldCacheImmediately:true] as CFDictionary),
+                              cg.width>0,cg.height>0,max(cg.width,cg.height)<=240 else{return nil}
+                        return PaperGalleryNativeThumbnail(image:UIImage(cgImage:cg))
+                    }
+                    return try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+                }
+                guard !Task.isCancelled,row==expected else{return};shown=expected;image=result?.image;failed=result==nil
+            }catch{guard !Task.isCancelled,row==expected else{return};shown=expected;failed=true}
+        }.onDisappear{image=nil;shown=nil;failed=false}
     }
 }
 struct PaperOptionalStylePicker:View{
@@ -642,67 +712,72 @@ struct PaperOptionalStylePicker:View{
     let close:()->Void
     let choose:(PaperStyleRow,Data)->Void
     @State private var entries:[PaperStyleRow]=[]
-    @State private var inventory=[String:Bool](),showInventory=false
-    @State private var query=""
-    @State private var page=0
+    @State private var matches:[PaperStyleRow]=[]
+    @State private var index:PaperSearchIndex?
+    @State private var complete=false,query="",category="",problem=""
+    @State private var categories:[String]=[]
     @State private var preview:PaperStyleRow?
     @State private var bytes:Data?
-    @State private var working=false
-    @State private var problem=""
-    @State private var importing=false
-    @State private var revision=UUID()
-    @State private var owner=UUID()
-    private var matching:[PaperStyleRow]{
-        let words=query.lowercased().split(whereSeparator:{$0.isWhitespace})
-        return entries.filter{r in
-            let all=([r.title,r.category,r.purpose ?? ""]+(r.terms ?? [])).joined(separator:" ").lowercased()
-            return words.allSatisfy{all.localizedCaseInsensitiveContains(String($0))}
-        }
+    @State private var loading=true
+    @State private var revision=UUID(),searchGeneration=UUID(),owner=UUID()
+    private static func actualBytes(_ row:PaperStyleRow)async throws->Data?{
+        try await PaperLocalStyles.store?.bytes(for:row)
     }
-    private func refresh(){revision=UUID();preview=nil;bytes=nil;page=0}
     private func select(_ row:PaperStyleRow){
-        guard let store=PaperLocalStyles.store else{return}
         let request=UUID();owner=request;preview=row;bytes=nil;problem=""
-        Task{do{let result=try await store.bytes(for:row);guard owner==request,preview==row else{return}
-            guard let result else{problem="This artwork is no longer installed.";return};bytes=result
+        Task{do{
+            guard let result=try await Self.actualBytes(row) else{throw NotesError.invalidMetadata}
+            guard owner==request,preview==row else{return};bytes=result
         }catch{if owner==request{problem="This artwork could not be verified."}}}
     }
     var body:some View{
         VStack(alignment:.leading,spacing:10){
             HStack{Text(role=="surface" ? "Writing paper":"Widget artwork").font(.headline);Spacer();Button("Close",action:close).frame(minHeight:44)}
-            HStack{Button("Import .gpaperstyles"){importing=true};Spacer();Button("Artwork packs"){showInventory=true}}
-                .frame(minHeight:44).disabled(working)
-            Text("\(entries.count) installed styles. Optional art files are distributed separately.").font(.footnote)
             if let preview{
-                if let bytes,let image=UIImage(data:bytes){Image(uiImage:image).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:165).accessibilityLabel(preview.title)}
-                HStack{Button("Back to styles"){owner=UUID();self.preview=nil;bytes=nil}.frame(minHeight:44);Spacer()
+                if let bytes,let image=UIImage(data:bytes){Image(uiImage:image).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:200).accessibilityLabel(preview.title)}
+                else if problem.isEmpty{ProgressView("Loading artwork")}
+                Text(preview.title).font(.subheadline)
+                HStack{Button("Back to styles"){owner=UUID();self.preview=nil;bytes=nil;problem=""}.frame(minHeight:44);Spacer()
                     Button("Use this style"){if let bytes{choose(preview,bytes)}}.frame(minHeight:44).disabled(bytes==nil)}
             }else{
-                TextField("Search installed styles",text:$query).textFieldStyle(.roundedBorder).onChange(of:query){_ in page=0}
-                if entries.isEmpty && !working{Text("No matching style packs are installed. Import a pack to choose its original artwork.").font(.footnote)}
-                let rows=matching
-                List(Array(rows.dropFirst(min(page*24,rows.count)).prefix(24)),id:\.id){row in
-                    Button{select(row)}label:{VStack(alignment:.leading){Text(row.title);Text(row.category).font(.caption).foregroundStyle(.secondary)}.frame(minHeight:44)}
-                }.listStyle(.plain)
-                HStack{Button("Previous"){page=max(0,page-1)}.disabled(page==0);Spacer();Text(rows.isEmpty ? "0 styles":"\(page*24+1)–\(min(rows.count,(page+1)*24)) of \(rows.count)");Spacer();Button("Next"){page+=1}.disabled((page+1)*24>=rows.count)}.font(.footnote).frame(minHeight:44)
+                TextField(role=="surface" ? "Describe writing paper":"Describe widget artwork",text:$query).textFieldStyle(.roundedBorder)
+                Menu(category.isEmpty ? "All categories":category){Button("All categories"){category=""};ForEach(categories,id:\.self){cat in Button(cat){category=cat}}}.frame(minHeight:44)
+                Text("\(matches.count) of \(entries.count) styles").font(.footnote)
+                if !complete && !loading{Text("Full built-in artwork is unavailable in this app build.").font(.footnote).foregroundStyle(p.secondary)}
+                if loading{ProgressView("Loading artwork")}
+                else if matches.isEmpty{Text(entries.isEmpty ? "Artwork unavailable.":"No matching styles.").font(.footnote)}
+                ScrollView{
+                    LazyVStack(alignment:.leading,spacing:9){ForEach(matches,id:\.id){row in
+                        Button{select(row)}label:{
+                            HStack(spacing:12){PaperGalleryThumbnail(row:row,load:Self.actualBytes,p:p)
+                                VStack(alignment:.leading){Text(row.title).foregroundStyle(p.text);Text(row.category).font(.caption).foregroundStyle(p.secondary)}
+                                Spacer(minLength:0);GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                            }.frame(maxWidth:.infinity,minHeight:64,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }}
+                }
             }
-            if working{ProgressView()}
             if !problem.isEmpty{Text(problem).font(.footnote).foregroundStyle(p.destructive)}
+            if !loading && !problem.isEmpty && preview==nil{Button("Retry"){revision=UUID()}.frame(minHeight:44)}
         }.padding(16).background(p.background).presentationDetents([.large])
-        .task(id:revision){let r=revision;guard let store=PaperLocalStyles.store else{problem="Private storage is unavailable.";return}
-            do{let result=try await store.rows(role:role),all=try await store.packInventory()
-                if !Task.isCancelled,r==revision{entries=result;inventory=all}}catch{if r==revision{problem="Could not read installed styles."}}}
-        .sheet(isPresented:$showInventory){PaperLocalPackInventory(heading:"Style collections",inventory:inventory,close:{showInventory=false},remove:{id in
-            guard let store=PaperLocalStyles.store,inventory[id]==true else{return}
-            let token=UUID();owner=token;Task{do{try await store.remove(pack:id);let state=try await store.packInventory();if owner==token{inventory=state;refresh()}}catch{if owner==token{problem="Could not remove the local collection."}}}
-        })}
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.data]){result in
-            guard case let .success(url)=result,let store=PaperLocalStyles.store else{return}
-            let session=UUID();owner=session;working=true;problem=""
-            Task{let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
-                do{_=try await store.install(from:url);if owner==session{working=false;refresh()}}
-                catch{if owner==session{working=false;problem="This is not a complete matching Grapsee style pack. Nothing was replaced."}}}
-        }.onDisappear{owner=UUID()}
+        .task(id:revision){
+            loading=true;problem="";let r=revision;guard let store=PaperLocalStyles.store else{problem="Artwork unavailable.";loading=false;return}
+            do{let actual=try await store.rows(role:role),included=try await store.includesCompleteArtwork()
+                let ranked=await Task.detached(priority:.utility){PaperAssetCatalogStore.styleSearch(actual)}.value
+                guard !Task.isCancelled,r==revision else{return}
+                entries=actual;index=ranked;categories=Array(Set(actual.map(\.category))).sorted();complete=included;loading=false;searchGeneration=UUID()
+            }catch{if r==revision{problem="Artwork could not be read safely.";loading=false}}
+        }
+        .task(id:[query,category,searchGeneration.uuidString]){
+            let q=query,cat=category,token=searchGeneration,actual=entries,snapshot=index,requestedRole=role
+            let result=await Task.detached(priority:.userInitiated){()->[PaperStyleRow] in
+                let filtered=actual.filter{cat.isEmpty || $0.category==cat}
+                guard !q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,let snapshot else{return filtered}
+                let lookup=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,$0)})
+                return snapshot.find(q,role:requestedRole,category:cat.isEmpty ? nil:PaperAssetCatalogStore.styleCategory(cat)).compactMap{lookup[$0.id]}
+            }.value
+            guard !Task.isCancelled,token==searchGeneration,q.utf16.elementsEqual(query.utf16),category==cat else{return};matches=result
+        }.onDisappear{owner=UUID();searchGeneration=UUID()}
     }
 }
 
@@ -763,7 +838,7 @@ struct PaperArtWidgetDesk:View{
                     await refreshRecords()
                 }catch{feedback="Private records could not be opened. Existing notes and artwork are unchanged."}
             }
-        }catch{if epoch==request{feedback="Installed widget artwork could not be read."}}
+        }catch{if epoch==request{feedback="Widget artwork could not be read safely."}}
     }
     private func refreshRecords()async{
         guard let engine=records else{return};let token=life,r=epoch
@@ -996,18 +1071,17 @@ struct PaperOriginalCoverPicker:View{
     let choose:(PaperHQCoverRow,PaperVisual)->String?
     private static let store=PaperOriginalCoverLibrary.store
     @State private var installed=[PaperHQCoverRow](),matches=[PaperHQCoverRow]()
-    @State private var inventory=[String:Bool](),showInventory=false
-    @State private var query="",feedback="",page=0,importing=false,busy=false,revision=UUID(),owner=UUID()
+    @State private var query="",feedback="",busy=false,loading=true,complete=false,revision=UUID(),owner=UUID(),searchGeneration=UUID()
     @State private var selected:PaperHQCoverRow?,visual:PaperVisual?,index:PaperSearchIndex?
     @State private var category="",categories=[String](),categoriesByID=[String:String]()
     private func originalFacetLabel(_ category:String)->String{
-        // Preserve the author's exact casing, punctuation and diacritics.
         switch category{case "notebook-covers":return "Notebook covers";case "covers":return "Covers";default:return category}
     }
+    private static func actualBytes(_ row:PaperHQCoverRow)async throws->Data?{try await PaperOriginalCoverLibrary.bytes(row)}
     private func read(_ row:PaperHQCoverRow){
         let nonce=UUID();owner=nonce;selected=row;visual=nil;feedback="";busy=true
         Task{do{
-            guard let bytes=try await PaperOriginalCoverLibrary.bytes(row) else{throw NotesError.invalidMetadata}
+            guard let bytes=try await Self.actualBytes(row) else{throw NotesError.invalidMetadata}
             let picture=try await Task.detached(priority:.userInitiated){try PaperPortableMediaImport.make(data:bytes,name:row.title+"."+row.type,asset:row.id)}.value
             guard nonce==owner,selected==row else{return}
             guard picture.record.sourceSha256==row.sha else{throw NotesError.invalidMetadata}
@@ -1025,47 +1099,47 @@ struct PaperOriginalCoverPicker:View{
                     Spacer();Button("Choose this cover"){if let visual,let m=choose(row,visual){feedback=m}}.disabled(visual==nil || busy)
                 }.frame(minHeight:44)
             }else{
-                HStack{Button("Import .gpaperhq"){importing=true};Spacer();Button("Original packs"){showInventory=true}}
-                    .disabled(busy).frame(minHeight:44)
-                Text("\(installed.count) original covers ready. Eight originals are supplied with the app; other art files are distributed separately.").font(.footnote)
                 TextField("Describe a cover",text:$query).textFieldStyle(.roundedBorder)
                 Menu(category.isEmpty ? "All cover categories":originalFacetLabel(category)){
                     Button("All categories"){category=""}
                     ForEach(categories,id:\.self){cat in Button(originalFacetLabel(cat)){category=cat}}
                 }.frame(minHeight:44)
-                if installed.isEmpty && !busy{Text("No original cover packs installed. Choose a Grapsee .gpaperhq file to add its artwork.").font(.footnote)}
-                List(Array(matches.dropFirst(min(matches.count,page*25)).prefix(25)),id:\.id){r in
-                    Button{read(r)}label:{VStack(alignment:.leading){Text(r.title);Text(String(r.width)+" × "+String(r.height)).font(.caption)}.frame(minHeight:44)}}
-                HStack{Button("Previous"){page=max(0,page-1)}.disabled(page==0);Spacer();Text(String(matches.count)+" results");Spacer();Button("Next"){page+=1}.disabled((page+1)*25>=matches.count)}.frame(minHeight:44)
+                Text("\(matches.count) of \(installed.count) original covers").font(.footnote)
+                if !loading && !complete{Text("Full built-in artwork is unavailable in this app build.").font(.footnote).foregroundStyle(p.secondary)}
+                if loading{ProgressView("Loading artwork")}
+                else if matches.isEmpty{Text(installed.isEmpty ? "Artwork unavailable.":"No matching covers.").font(.footnote)}
+                ScrollView{
+                    LazyVStack(alignment:.leading,spacing:9){ForEach(matches,id:\.id){r in
+                        Button{read(r)}label:{
+                            HStack(spacing:12){
+                                PaperGalleryThumbnail(row:r,load:Self.actualBytes,p:p)
+                                VStack(alignment:.leading){Text(r.title).foregroundStyle(p.text);Text(String(r.width)+" × "+String(r.height)).font(.caption).foregroundStyle(p.secondary)}
+                                Spacer(minLength:0);GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                            }.frame(maxWidth:.infinity,minHeight:64,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }}
+                }
             }
-            if busy{ProgressView()}
+            if busy{ProgressView("Opening original")}
             if !feedback.isEmpty{Text(feedback).font(.footnote).foregroundStyle(p.destructive)}
+            if !loading && !feedback.isEmpty && selected==nil{Button("Retry"){revision=UUID()}.frame(minHeight:44)}
         }.padding(16).background(p.background).presentationDetents([.large])
-         .task(id:revision){do{let v=try await PaperOriginalCoverLibrary.all()
-               let state=try await Self.store?.packInventory() ?? [:]
+         .task(id:revision){loading=true;feedback="";let r=revision
+            do{let v=try await PaperOriginalCoverLibrary.all(),included=try await Self.store?.includesCompleteArtwork() ?? false
                let pair=await Task.detached(priority:.utility){
                     (PaperAssetCatalogStore.coverOriginalSearch(v),Dictionary(v.map{($0.id,PaperAssetCatalogStore.originalCategory($0))},uniquingKeysWith:{a,_ in a}))
                }.value
-               guard !Task.isCancelled else{return};installed=v;inventory=state;index=pair.0;categoriesByID=pair.1;categories=Array(Set(pair.1.values)).sorted();category="";matches=v;query="";page=0
-            }catch{feedback="The installed cover packs could not be read."}}
-         .task(id:[query,category,revision.uuidString]){let q=query,cat=category,v=installed;let available=v.filter{cat.isEmpty || categoriesByID[$0.id]==cat}
-            guard !q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,let index else{matches=available;page=0;return}
-            // The ranked index remains bound to verified broad metadata to retain all
-            // authored aliases; facet restriction uses the same exact-source ID
-            // projection as the empty-query list, without altering rank order.
-            let allowed=Set(available.map(\.id))
-            let ids=await Task.detached(priority:.userInitiated){index.find(q,role:"cover",category:nil).map(\.id).filter(allowed.contains)}.value
-            guard !Task.isCancelled,query==q,category==cat else{return};let lookup=Dictionary(available.map{($0.id,$0)},uniquingKeysWith:{a,_ in a});matches=ids.compactMap{lookup[$0]};page=0}
-         .sheet(isPresented:$showInventory){PaperLocalPackInventory(heading:"Original cover collections",inventory:inventory,close:{showInventory=false},remove:{id in
-            guard let store=Self.store,inventory[id]==true else{return}
-            let token=UUID();owner=token;Task{do{try await store.remove(pack:id);let state=try await store.packInventory();if owner==token{inventory=state;revision=UUID()}}catch{if owner==token{feedback="Could not remove the local collection."}}}
-         })}
-         .fileImporter(isPresented:$importing,allowedContentTypes:[.data]){r in
-            guard case let .success(url)=r,let store=Self.store else{return}
-            let nonce=UUID();owner=nonce;busy=true;feedback=""
-            Task{let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
-                do{_=try await store.install(from:url);if nonce==owner{busy=false;revision=UUID()}}
-                catch{if nonce==owner{busy=false;feedback="Could not install that original cover pack. Existing covers are unchanged."}}}}
-         .onDisappear{owner=UUID()}
+               guard !Task.isCancelled,r==revision else{return};installed=v;index=pair.0;categoriesByID=pair.1;categories=Array(Set(pair.1.values)).sorted();complete=included;loading=false;searchGeneration=UUID()
+            }catch{if r==revision{feedback="Artwork could not be read safely.";loading=false}}}
+         .task(id:[query,category,searchGeneration.uuidString]){
+            let q=query,cat=category,token=searchGeneration,v=installed,facets=categoriesByID,snapshot=index
+            let result=await Task.detached(priority:.userInitiated){()->[PaperHQCoverRow] in
+                let available=v.filter{cat.isEmpty || facets[$0.id]==cat}
+                guard !q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,let snapshot else{return available}
+                let lookup=Dictionary(uniqueKeysWithValues:available.map{($0.id,$0)})
+                return snapshot.find(q,role:"cover",category:nil).compactMap{lookup[$0.id]}
+            }.value
+            guard !Task.isCancelled,token==searchGeneration,query.utf16.elementsEqual(q.utf16),category==cat else{return};matches=result
+         }.onDisappear{owner=UUID();searchGeneration=UUID()}
     }
 }

@@ -15,7 +15,7 @@ struct PaperSearchHints:Sendable {
   var aliases=[String:Set<String>](),rows=[String:Row]()
   for e in a{try fields(e,["query","terms"]);let k=paperWords(try str(e["query"],64)),v=try arr(e["terms"],16,64).map{paperWords($0)};guard k.count==1,v.allSatisfy({$0.count==1}),aliases[k[0]]==nil else{throw NotesError.invalidDocument};aliases[k[0]]=Set(v.map{$0[0]})}
   for e in es{try fields(e,["id","sourceSHA256","category","roles","terms"]);let id=try str(e["id"],128),sha=try str(e["sourceSHA256"],64),cat=try str(e["category"],64),roles=Set(try arr(e["roles"],3,8)),t=try arr(e["terms"],32,256)
-   guard pattern(id,"^[a-z0-9][a-z0-9:_-]{0,127}$"),pattern(sha,"^[a-f0-9]{64}$"),pattern(cat,"^[a-z0-9][a-z0-9-]{0,63}$"),roles.isSubset(of:["cover","sticker","folder"]),rows[id]==nil else{throw NotesError.invalidDocument};rows[id]=Row(sha:sha,category:cat,roles:roles,terms:t)
+   guard pattern(id,"^[a-z0-9][a-z0-9:_-]{0,127}$"),pattern(sha,"^[a-f0-9]{64}$"),pattern(cat,"^[a-z0-9][a-z0-9-]{0,63}$"),roles.isSubset(of:["cover","sticker","folder","widget","surface"]),rows[id]==nil else{throw NotesError.invalidDocument};rows[id]=Row(sha:sha,category:cat,roles:roles,terms:t)
   };return Self(rows:rows,aliases:aliases)
  }
 }

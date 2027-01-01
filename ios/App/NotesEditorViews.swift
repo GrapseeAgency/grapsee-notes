@@ -2108,7 +2108,7 @@ struct ReferenceNoteEditor: View {
             if installedCoverRequest?.id==request.id{finishInstalledCover(request)}
         },choose:{cover,entry in
             guard installedCoverRequest?.id==request.id,coverNestedSession?.id==request.id,coverCurrent(request.owner),currentCoverCandidate==request.expected,
-                  cover.isValid else{return "The note or cover selection changed. Reopen installed artwork."}
+                  cover.isValid else{return "The note or cover selection changed. Reopen the artwork gallery."}
             // Await the true selected original before enabling outer Apply, so a
             // fast tap cannot accidentally commit the compatibility thumbnail.
             var source:PaperVisual?
@@ -3304,6 +3304,9 @@ struct ReferenceNoteEditor: View {
             ScrollViewReader{reader in
             ScrollView {
                 VStack(alignment:.leading,spacing:12){
+                    optionRow("books.vertical","Browse cover gallery","Search original-resolution covers by description.",id:"paper-note-cover-catalogue"){
+                        openInstalledCoverCatalogue(owner,originals:true)
+                    }.disabled(mediaBusy || saving)
                     optionRow("photo.badge.plus","Import your own image","Choose an image from Files, then preview and apply.",id:"editor-custom-cover-import"){
                         requestCoverPhoto(owner)
                     }.disabled(mediaBusy || saving)
@@ -3344,9 +3347,7 @@ struct ReferenceNoteEditor: View {
                             }.buttonStyle(EditorPressStyle()).accessibilityLabel(cover.title).accessibilityIdentifier("editor-artwork-"+String(cover.index))
                                 .accessibilityAddTraits(stagedArtwork==cover.index ? .isSelected:[])
                     }.id("cover-catalog-grid")
-                    optionRow("books.vertical","Installed notebook covers","Browse private local artwork packs.",id:"paper-note-cover-catalogue"){
-                        openInstalledCoverCatalogue(owner)
-                    }.disabled(mediaBusy || saving)
+
                 }
             }.accessibilityIdentifier("editor-cover-catalog-scroll")
                 .onChange(of:coverCatalogPage){_ in reader.scrollTo("cover-catalog-grid",anchor:.top)}
@@ -3817,6 +3818,14 @@ extension ReferenceNoteEditor{
                                 .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                         }.accessibilityIdentifier("paper-cover-remove").accessibilityHint("Use no cover artwork").accessibilityAddTraits(stagedHideCover ? .isSelected:[])
                     }.padding(.top,27)
+                    Button{openInstalledCoverCatalogue(owner,originals:true)}label:{
+                        HStack(spacing:9){
+                            GrapseePaperIcon(name:"Search",size:20,color:paperPalette.action)
+                            paperEditorText("Find a cover in the artwork gallery",14,bold:true,color:paperPalette.text)
+                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:paperPalette.secondary)
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.padding(.top,12).disabled(mediaBusy || commitInProgress)
+                        .accessibilityIdentifier("paper-note-cover-catalogue")
                     Rectangle().fill(paperPalette.divider).frame(height:0.7).padding(.top,12)
                     ScrollView(.horizontal,showsIndicators:false){
                         HStack(spacing:5){
@@ -3852,17 +3861,7 @@ extension ReferenceNoteEditor{
                             }
                         }.padding(.top,10)
                     }
-                    Button{openInstalledCoverCatalogue(owner,originals:true)}label:{
-                        HStack{GrapseePaperIcon(name:"Image",size:20,color:paperPalette.action);paperEditorText("Original-resolution covers",14,bold:true,color:paperPalette.text);Spacer()}.frame(minHeight:44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("paper-note-original-cover-catalogue")
-                    Button{openInstalledCoverCatalogue(owner)}label:{
-                        HStack(spacing:9){
-                            GrapseePaperIcon(name:"BookImage",size:20,color:paperPalette.action)
-                            paperEditorText("Installed notebook covers",14,bold:true,color:paperPalette.text)
-                            Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:paperPalette.secondary)
-                        }.frame(minHeight:44).contentShape(Rectangle())
-                    }.padding(.top,12).disabled(mediaBusy || commitInProgress)
-                        .accessibilityIdentifier("paper-note-cover-catalogue")
+
                 }.padding(.horizontal,22).padding(.bottom,24).frame(maxWidth:560)
             }.scrollIndicators(.hidden).accessibilityIdentifier("editor-cover-catalog-scroll")
         }.background(paperPalette.background.ignoresSafeArea()).buttonStyle(.plain)
@@ -5077,7 +5076,7 @@ private struct PaperNoteStickerPicker:View{
                 Spacer()
                 Button{requestRefresh(rendered,renderedOwner)}label:{
                     GrapseePaperIcon(name:"RotateCw",size:21,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
-                }.disabled(loading || busyID != nil).accessibilityLabel("Refresh installed stickers")
+                }.disabled(loading || busyID != nil).accessibilityLabel("Refresh stickers")
                     .accessibilityIdentifier("paper-sticker-picker-refresh")
             }.padding(.horizontal,8).frame(minHeight:44)
             VStack(alignment:.leading,spacing:10){
@@ -5086,9 +5085,9 @@ private struct PaperNoteStickerPicker:View{
                     NotesSingleLineField(text:Binding(get:{query},set:{value in
                         guard active,readKey==rendered,managerRequest==nil,!(busyID != nil) else{return}
                         if !query.utf16.elementsEqual(value.utf16){query=value;selectedEntry=nil;filterGeneration=UUID()}
-                    }),focused:$focused,placeholder:"Find stickers",
+                    }),focused:$focused,placeholder:"Describe a sticker",
                         font:GrapseePaperTypography.uiFont(14),ink:UIColor(p.text),placeholderInk:UIColor(p.secondary),caretInk:UIColor(p.action),
-                        identifier:"paper-sticker-picker-search",label:"Find stickers",returnKey:.search,animatesCaret:false,acceptsInput:busyID==nil,
+                        identifier:"paper-sticker-picker-search",label:"Describe a sticker",returnKey:.search,animatesCaret:false,acceptsInput:busyID==nil,
                         onSubmit:{focused=false}).frame(minHeight:44)
                 }.padding(.horizontal,12).background(p.fill,in:RoundedRectangle(cornerRadius:12))
                 ScrollView(.horizontal,showsIndicators:false){
@@ -5099,21 +5098,14 @@ private struct PaperNoteStickerPicker:View{
                         }
                     }
                 }
-                Button{
-                    openPacks(rendered,renderedOwner)
-                }label:{
-                    HStack{
-                        GrapseePaperIcon(name:"FolderPlus",size:18,color:p.action)
-                        PaperCopy(value:"Add / manage packs",size:13.5,bold:true,color:p.action)
-                        Spacer()
-                        GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
-                    }.frame(minHeight:44).contentShape(Rectangle())
-                }.disabled(store==nil || loading || busyID != nil || managerRequest != nil).accessibilityIdentifier("paper-sticker-manage-packs")
+                if let store,!store.includesCompleteArtwork {
+                    PaperCopy(value:"This app build contains a partial artwork library. Full artwork is unavailable.",size:12.8,color:p.secondary)
+                }
                 if let currentBrowse{
-                    PaperCopy(value:"\(currentBrowse.rows.count) of \(currentBrowse.total) installed stickers",size:12.8,color:p.secondary)
+                    PaperCopy(value:"\(currentBrowse.rows.count) of \(currentBrowse.total) stickers",size:12.8,color:p.secondary)
                         .accessibilityIdentifier("paper-sticker-picker-count")
                 }
-                if loading{ProgressView("Checking installed artwork…")}
+                if loading{ProgressView("Loading artwork…")}
                 else if snapshot != nil && currentBrowse==nil && managerRequest==nil{ProgressView("Finding artwork…")}
                 if busyID != nil{ProgressView("Preparing selected artwork…").accessibilityIdentifier("paper-sticker-picker-loading-choice")}
                 if let error{
@@ -5132,7 +5124,7 @@ private struct PaperNoteStickerPicker:View{
                         }
                     }.padding(.horizontal,22).padding(.bottom,22)
                     if entries.isEmpty{
-                        PaperCopy(value:"No matching installed stickers.",size:14,color:p.secondary)
+                        PaperCopy(value:"No matching stickers.",size:14,color:p.secondary)
                             .padding(22).accessibilityIdentifier("paper-sticker-picker-empty")
                     }
                 }
@@ -5240,7 +5232,7 @@ private struct PaperNoteStickerPicker:View{
             store=source;snapshot=current;loading=false;filterGeneration=UUID()
         }catch{
             guard key.mayPublish(current:readKey,token:token,owner:owner,active:active,cancelled:Task.isCancelled) else{return}
-            snapshot=nil;store=nil;loading=false;self.error="Installed stickers could not be read safely. Your note is unchanged."
+            snapshot=nil;store=nil;loading=false;self.error="Artwork could not be read safely. Your note is unchanged."
         }
     }
     @MainActor private func insert(_ entry:PaperAssetEntry,source:PaperAssetCatalogStore){
@@ -5252,7 +5244,7 @@ private struct PaperNoteStickerPicker:View{
                 let art=try await Task.detached(priority:.userInitiated){try source.loadSticker(entry)}.value
                 guard active,owner==token,pickedBrowse==browseKey,busyID==entry.id,store===source,selectedEntry==entry,entries.contains(entry) else{return}
                 guard art.catalogId==entry.id,art.sha256==entry.sha256 else{
-                    error="Selected artwork changed. Refresh the installed catalog.";return
+                    error="Selected artwork changed. Refresh the artwork library.";return
                 }
                 if let failure=choose(art){error=failure}
             }catch{
@@ -5308,13 +5300,13 @@ struct PaperAssetPackManager:View{
             }.padding(.horizontal,8)
             ScrollView{
                 VStack(alignment:.leading,spacing:14){
-                    PaperCopy(value:"Install an artwork pack from a local file. Existing saved stickers, covers and folders keep their embedded artwork.",size:14,color:p.secondary)
+                    PaperCopy(value:"Built-in artwork is included with the complete app. Personal local collections can be managed here. Existing saved stickers, covers and folders keep their embedded artwork.",size:14,color:p.secondary)
                         .fixedSize(horizontal:false,vertical:true)
                     Button{
                         guard active,readKey==rendered,owner==renderedOwner,!busy,!loading,importRequest==nil else{return}
                         importRequest=ImportRequest(pageOwner:owner)
                     }label:{
-                        Label("Import .gpaperpack",systemImage:"square.and.arrow.down")
+                        Label("Import a personal collection",systemImage:"square.and.arrow.down")
                             .font(GrapseePaperTypography.font(15,bold:true)).foregroundStyle(p.onPrimary)
                             .frame(maxWidth:.infinity,minHeight:49)
                             .background(p.primaryFill,in:RoundedRectangle(cornerRadius:14)).contentShape(Rectangle())
@@ -5358,7 +5350,7 @@ struct PaperAssetPackManager:View{
             HStack(alignment:.top){
                 VStack(alignment:.leading,spacing:5){
                     PaperCopy(value:pack.title,size:15,bold:true,color:p.text).fixedSize(horizontal:false,vertical:true)
-                    PaperCopy(value:pack.installed ? (pack.bundled ? "Included · Installed":"Installed"):"Not installed",size:12.5,color:p.secondary)
+                    PaperCopy(value:pack.installed ? (pack.bundled ? "Included in app":"Local collection"):"Not installed",size:12.5,color:p.secondary)
                         .accessibilityIdentifier("paper-pack-status-"+pack.id)
                     PaperCopy(value:"\(pack.entryCount) items · "+ByteCountFormatter.string(fromByteCount:pack.byteCount,countStyle:.file),size:12,color:p.secondary)
                     if let problem=pack.problem{PaperCopy(value:problem,size:12,color:p.destructive).fixedSize(horizontal:false,vertical:true)}
@@ -5373,7 +5365,7 @@ struct PaperAssetPackManager:View{
                     }.disabled(busy || loading).accessibilityLabel("Remove "+pack.title)
                         .accessibilityIdentifier("paper-pack-remove-"+pack.id)
                 }else if !pack.installed{
-                    PaperCopy(value:"Import its local file above",size:12,color:p.secondary)
+                    PaperCopy(value:"Unavailable in this app build",size:12,color:p.secondary)
                         .fixedSize(horizontal:false,vertical:true)
                 }
             }
@@ -5582,7 +5574,7 @@ struct PaperCatalogueCoverPicker:View{
                 Spacer()
                 Button{requestRefresh(rendered,renderedOwner)}label:{
                     GrapseePaperIcon(name:"RotateCw",size:20,color:p.text).frame(width:44,height:44).contentShape(Rectangle())
-                }.disabled(loading || busy).accessibilityLabel("Refresh installed artwork")
+                }.disabled(loading || busy).accessibilityLabel("Refresh artwork")
             }.padding(.horizontal,8)
             VStack(alignment:.leading,spacing:9){
                 HStack(spacing:9){
@@ -5590,9 +5582,9 @@ struct PaperCatalogueCoverPicker:View{
                     NotesSingleLineField(text:Binding(get:{query},set:{value in
                         guard active,readKey==rendered,managerRequest==nil,!(busy) else{return}
                         if !query.utf16.elementsEqual(value.utf16){query=value;selected=nil;filterGeneration=UUID()}
-                    }),focused:$focused,placeholder:"Find artwork",
+                    }),focused:$focused,placeholder:"Describe artwork",
                         font:GrapseePaperTypography.uiFont(14),ink:UIColor(p.text),placeholderInk:UIColor(p.secondary),caretInk:UIColor(p.action),
-                        identifier:"paper-catalogue-cover-search",label:"Find artwork",returnKey:.search,animatesCaret:false,acceptsInput:!busy,
+                        identifier:"paper-catalogue-cover-search",label:"Describe artwork",returnKey:.search,animatesCaret:false,acceptsInput:!busy,
                         onSubmit:{focused=false}).frame(minHeight:44)
                 }.padding(.horizontal,12).background(p.fill,in:RoundedRectangle(cornerRadius:12))
                 ScrollView(.horizontal,showsIndicators:false){
@@ -5601,18 +5593,14 @@ struct PaperCatalogueCoverPicker:View{
                         ForEach(categories,id:\.self){value in categoryButton(value.replacingOccurrences(of:"-",with:" ").capitalized,value:value)}
                     }
                 }
-                Button{openPacks(rendered,renderedOwner)}label:{
-                    HStack{
-                        GrapseePaperIcon(name:"FolderPlus",size:18,color:p.action)
-                        PaperCopy(value:"Add / manage packs",size:13.5,bold:true,color:p.action)
-                        Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
-                    }.frame(minHeight:44).contentShape(Rectangle())
-                }.disabled(store==nil || loading || busy || managerRequest != nil).accessibilityIdentifier("paper-catalogue-cover-manage-packs")
+                if let store,!store.includesCompleteArtwork {
+                    PaperCopy(value:"This app build contains a partial artwork library. Full artwork is unavailable.",size:12.8,color:p.secondary)
+                }
                 if let currentBrowse{
-                    PaperCopy(value:"\(currentBrowse.rows.count) of \(currentBrowse.total) installed artworks",size:12.8,color:p.secondary)
+                    PaperCopy(value:"\(currentBrowse.rows.count) of \(currentBrowse.total) artworks",size:12.8,color:p.secondary)
                         .accessibilityIdentifier("paper-catalogue-cover-count")
                 }
-                if loading || busy{ProgressView(busy ? "Preparing selected artwork…":"Checking installed artwork…")}
+                if loading || busy{ProgressView(busy ? "Preparing selected artwork…":"Loading artwork…")}
                 else if snapshot != nil && currentBrowse==nil && managerRequest==nil{ProgressView("Finding artwork…")}
                 if let error{PaperCopy(value:error,size:13,color:p.destructive).accessibilityIdentifier("paper-catalogue-cover-error")}
             }.padding(.horizontal,22).padding(.vertical,8)
@@ -5626,7 +5614,7 @@ struct PaperCatalogueCoverPicker:View{
                             }
                         }
                     }.padding(.horizontal,22).padding(.bottom,18)
-                    if rows.isEmpty{PaperCopy(value:"No matching installed artwork.",size:14,color:p.secondary).padding(20)}
+                    if rows.isEmpty{PaperCopy(value:"No matching artwork.",size:14,color:p.secondary).padding(20)}
                 }
             }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
             applyButton.padding(.horizontal,22).padding(.vertical,8)

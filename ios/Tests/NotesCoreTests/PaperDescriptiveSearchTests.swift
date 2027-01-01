@@ -5,7 +5,7 @@ final class PaperDescriptiveSearchTests:XCTestCase {
  private var base:URL{URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App/PaperAssets")}
  func testExactSourceCoverFacetsAndIdentityBoundRank()throws{
   let data=try Data(contentsOf:base.appendingPathComponent("paper-asset-search-metadata-v1.json"))
-  XCTAssertEqual(paperAssetSHA256(data),"98e43ecb51dd93ef23fcbfb184096b98fd1a3cac5d66015c0f4d5312f033ce9a")
+  XCTAssertEqual(paperAssetSHA256(data),"624c53ee902e0209d7bcab91d40458dbb714af3645fa5431861b323744d265a5")
   let h=try PaperSearchHints.decode(data)
   let cv=h.rows.filter{$0.key.hasPrefix("covers:cv-")};XCTAssertEqual(cv.count,2000)
   let rows=cv.map{id,r in PaperHQCoverRow(id:id,title:r.terms.first ?? id,sha:r.sha,type:"webp",width:1800,height:2000,byteCount:1)}
@@ -41,7 +41,7 @@ final class PaperDescriptiveSearchTests:XCTestCase {
  }
  func testRealStarterDescriptionAndIdentityIsolation()throws{
   let data=try Data(contentsOf:base.appendingPathComponent("paper-asset-search-metadata-v1.json")),h=try PaperSearchHints.decode(data)
-  XCTAssertEqual(h.rows.count,17236)
+  XCTAssertEqual(h.rows.count,20851)
   let raw=try JSONSerialization.jsonObject(with:Data(contentsOf:base.appendingPathComponent("starter/manifest.json"))) as! [String:Any]
   let entries=try JSONDecoder().decode([PaperAssetEntry].self,from:JSONSerialization.data(withJSONObject:raw["entries"]!));let s=PaperAssetCatalogSnapshot(items:entries,packs:[],hints:h)
   let kitty=try XCTUnwrap(s.search("snowbaording kitty",role:"sticker").first)

@@ -247,9 +247,9 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
     }
     PaperPortraitPage(p,"paper-asset-catalog-$role"){
         val shownEpoch=viewEpoch;val shownPage=pageEpoch
-        PaperPageHeader(p,if(packsOpen)"Asset packs"else assetPickerTitle(role),::dismiss,backEnabled=busy==null&&pickerOwner==null){
+        PaperPageHeader(p,if(packsOpen)"Library details"else assetPickerTitle(role),::dismiss,backEnabled=busy==null&&pickerOwner==null){
             val ready=read as? PaperAssetCatalogRead.Ready
-            if(!packsOpen&&ready!=null)PaperTextAction(p,"Packs","paper-asset-packs-open",canBrowse(ready,shownEpoch)){if(canBrowse(ready,shownEpoch)&&!packsOpen){packsOpen=true;viewEpoch++;pageEpoch++;status=null}}
+            if(!packsOpen&&ready!=null)PaperTextAction(p,"Details","paper-asset-packs-open",canBrowse(ready,shownEpoch)){if(canBrowse(ready,shownEpoch)&&!packsOpen){packsOpen=true;viewEpoch++;pageEpoch++;status=null}}
         }
         when(val state=read){
             PaperAssetCatalogRead.Loading->Column(Modifier.weight(1f).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){CircularProgressIndicator(color=p.action);Spacer(Modifier.height(10.dp));PaperText("Opening local artwork…",p,14f)}
@@ -258,19 +258,20 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
             }
             is PaperAssetCatalogRead.Ready->if(packsOpen){
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    Spacer(Modifier.height(10.dp));PaperText("Artwork packs",p,18f,true)
-                    PaperPrimary(p,"Add asset pack","paper-asset-install",canBrowse(state,shownEpoch)&&packsOpen,icon="Plus"){
+                    Spacer(Modifier.height(10.dp));PaperText("Artwork sources",p,18f,true)
+                    PaperPrimary(p,"Import additional artwork","paper-asset-install",canBrowse(state,shownEpoch)&&packsOpen,icon="Plus"){
                         if(!canBrowse(state,shownEpoch)||!packsOpen)return@PaperPrimary
                         // Providers can mislabel a genuine pack as an image or another MIME type.
                         // Only a user-selected .gpaperpack name and the strict pack parser permit installation.
                         pickerOwner=Any();try{pick.launch(arrayOf("*/*"))}catch(_:Exception){pickerOwner=null;status="File picker unavailable."}
                     }
-                    PaperText("Choose a validated .gpaperpack from your files. Saved notes and covers keep their own artwork copies.",p,12.5f,color=p.secondary,maxLines=5)
-                    PaperTextAction(p,"Refresh packs","paper-asset-packs-refresh",canBrowse(state,shownEpoch)&&packsOpen){if(canBrowse(state,shownEpoch)&&packsOpen){generation++;viewEpoch++;pageEpoch++;status=null}}
+                    PaperText("Built-in artwork is ready to use directly. Additional local collections can be imported here; saved notes keep their own artwork copies.",p,12.5f,color=p.secondary,maxLines=5)
+                    PaperTextAction(p,"Refresh library","paper-asset-packs-refresh",canBrowse(state,shownEpoch)&&packsOpen){if(canBrowse(state,shownEpoch)&&packsOpen){generation++;viewEpoch++;pageEpoch++;status=null}}
                     state.snapshot.packs.forEach{pack->PaperAssetPackRow(pack,p,canBrowse(state,shownEpoch)&&packsOpen){if(canBrowse(state,shownEpoch)&&packsOpen&&pack.installed&&!pack.bundled)remove=state to pack}}
                 }
             }else{
                 val categories=state.categoriesByRole[role].orEmpty()
+                if(state.store.missingDeliveryPacks()>0)PaperText("Some artwork is unavailable in this installation. Only verified artwork is shown.",p,12f,color=p.secondary,modifier=Modifier.padding(horizontal=22.dp))
                 PaperInputField(p,query,{if(isCurrent(state)&&shownPage==pageEpoch&&!packsOpen&&busy==null&&pickerOwner==null&&remove==null&&query!=it){query=it;viewEpoch++}},"Search artwork","paper-asset-search","Search",Modifier.padding(horizontal=22.dp),enabled=canBrowse(state,shownEpoch)&&!packsOpen)
                 LazyRow(Modifier.fillMaxWidth().padding(vertical=8.dp),contentPadding=PaddingValues(horizontal=22.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     item{PaperAssetCategoryChip(p,"All",category==null,"paper-asset-category-all",canBrowse(state,shownEpoch)){if(canBrowse(state,shownEpoch)&&!packsOpen&&category!=null){category=null;viewEpoch++}}}
@@ -281,7 +282,7 @@ private fun assetPackDiagnosticReason(error:Exception):String=when(error){
                 else{
                 PaperText("${filtered.size} available ${if(filtered.size==1)"artwork"else"artworks"}",p,12.5f,color=p.secondary,modifier=Modifier.padding(horizontal=22.dp))
                 if(filtered.isEmpty())Column(Modifier.weight(1f).fillMaxWidth().padding(22.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    PaperText("No matching local artwork.",p,14f);PaperTextAction(p,"Manage packs","paper-asset-empty-packs",canBrowse(state,shownEpoch)){if(canBrowse(state,shownEpoch)&&!packsOpen){packsOpen=true;viewEpoch++;pageEpoch++}}
+                    PaperText("No matching local artwork.",p,14f);PaperTextAction(p,"Retry library","paper-asset-empty-packs",canBrowse(state,shownEpoch)){if(canBrowse(state,shownEpoch)&&!packsOpen){generation++;viewEpoch++;pageEpoch++}}
                 }else LazyVerticalGrid(GridCells.Adaptive(116.dp),Modifier.weight(1f).fillMaxWidth().testTag("paper-asset-grid"),contentPadding=PaddingValues(horizontal=18.dp,vertical=10.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     items(filtered,key={it.id}){entry->
                         val chosen=selectedEpoch==shownEpoch&&selectedEntry==entry

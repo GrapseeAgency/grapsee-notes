@@ -9,7 +9,12 @@ val nativeReleaseEvidence = providers.gradleProperty("notesNativeReleaseEvidence
 fun evidenceSigningValue(name: String): String =
     providers.environmentVariable(name).orNull ?: error("Missing disposable native release evidence variable: "+name)
 
+val fullArtwork = rootProject.findProject(":grapsee_art_01") != null
 android {
+    if (fullArtwork) {
+        assetPacks.addAll((1..4).map { ":grapsee_art_" + it.toString().padStart(2,'0') })
+        androidResources.noCompress.addAll(listOf("gpaperpack","gpaperhq","gpaperstyles"))
+    }
     if (nativeReleaseEvidence) {
         testBuildType = "release"
         // The instrumentation APK and tested optimized app need the same
@@ -72,4 +77,42 @@ dependencies {
         androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.18.0")
     }
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// Never produce the full-delivery artifact on a partial source staging.
+if (fullArtwork) {
+    val verifyIntegratedArtwork by tasks.registering(Exec::class) {
+        workingDir(rootDir)
+        commandLine("python3", "tools/integrated-artwork-delivery.py", "--verify-stage")
+    }
+    tasks.matching { it.name == "preBuild" || it.name.startsWith("bundle") }.configureEach {
+        dependsOn(verifyIntegratedArtwork)
+    }
+}
+
+// A full release is a signed install-time asset bundle, not a single
+// universal APK. These outputless guard tasks run even if old packaging
+// outputs are cached/up-to-date; they cannot resurrect a partial release.
+// The existing evidence-only runner remains explicitly separate.
+val requireReleaseBundleOnly by tasks.registering {
+    doLast {
+        check(nativeReleaseEvidence) {
+            "Complete artwork requires a signed install-time release bundle. Use :app:bundleRelease, not a partial release APK."
+        }
+    }
+}
+val requireCompleteReleaseBundle by tasks.registering {
+    doLast {
+        check(fullArtwork || nativeReleaseEvidence) {
+            "Release requires the complete pinned artwork staging; use :app:bundleRelease."
+        }
+    }
+}
+tasks.configureEach {
+    if (name in setOf("packageRelease","assembleRelease","packageReleaseUniversalApk")) {
+        dependsOn(requireReleaseBundleOnly)
+    }
+    if (name in setOf("bundleRelease","packageReleaseBundle","signReleaseBundle")) {
+        dependsOn(requireCompleteReleaseBundle)
+    }
 }

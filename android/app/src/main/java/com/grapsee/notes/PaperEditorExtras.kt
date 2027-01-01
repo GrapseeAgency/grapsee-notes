@@ -188,14 +188,14 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
     if(browseOriginal){PaperOriginalCoverPicker(p,ownerCurrent,{browseOriginal=false},onOriginalApplied);return}
     var paper by rememberSaveable(d.draftId){mutableStateOf(d.paperCoverIndex.takeIf{m.chooserCustomCover==null})}
     var legacy by rememberSaveable(d.draftId){mutableStateOf(d.artIndex.takeIf{m.chooserCustomCover==null})}
-    var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(m.chooserCustomCover!=null)2 else if(d.hideCover==true)3 else if(d.customCover!=null)1 else 0)}
+    var mode by rememberSaveable(d.draftId){mutableIntStateOf(if(m.chooserCustomCover!=null)2 else if(d.hideCover==true)3 else if(d.documentVisuals.cover!=null)4 else if(d.customCover!=null)1 else 0)}
     var revision by rememberSaveable(d.draftId){mutableStateOf(m.customCoverCandidateRevision)}
     var category by rememberSaveable{mutableStateOf("All")}
     var failed by rememberSaveable{mutableStateOf(false)}
     val imported=m.chooserCustomCover
     val custom=if(mode==2)imported else if(mode==1)d.customCover else null
     LaunchedEffect(m.customCoverCandidateRevision,imported){if(imported!=null&&revision!=m.customCoverCandidateRevision){revision=m.customCoverCandidateRevision;mode=2;paper=null;legacy=null;failed=false}}
-    val enabled=!m.busy&&!m.customCoverImportBusy&&(mode==0||mode==3||custom!=null)
+    val enabled=!m.busy&&!m.customCoverImportBusy&&(mode==0||mode==3||mode==4||custom!=null)
     val categories=listOf("All","Nature","Floral","Food","Animals")
     // Approved stationery gallery uses real cover identities, not fixture
     // note IDs. The persisted IDs remain unchanged, only browse order varies.
@@ -208,7 +208,7 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
             // An old rendered Apply after cancellation/catalogue return/
             // recreation is not a failure of this actual new chooser.
             // Only the exact live owner can change its local error state.
-            if(ownerCurrent())failed=!onApply(paper,legacy,custom,mode==3)
+            if(ownerCurrent()){if(mode==4)onCancel() else failed=!onApply(paper,legacy,custom,mode==3)}
         }}
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal=if(measured)20.dp else 22.dp),horizontalAlignment=Alignment.CenterHorizontally){
             item("preview"){
@@ -222,7 +222,10 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
                             moveTo(0f,0f);lineTo(size.width,0f);lineTo(size.width,size.height)
                             lineTo(size.width/2,size.height*.73f);lineTo(0f,size.height);close()
                         }).background(if(paper==5)Color(0xffbe87e3)else Color(0xfff5b629)))
-                    PaperCoverSample(p,paper,legacy,custom,Modifier.fillMaxSize().then(if(book)
+                    val original=d.documentVisuals.cover?.takeIf{mode==4}
+                    if(original!=null)PaperDeliveredTile(original,original.alt.ifBlank{"Current cover"},original.displayWidth,original.displayHeight,p,
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)).testTag("paper-cover-preview")){original.display.bytes()}
+                    else PaperCoverSample(p,paper,legacy,custom,Modifier.fillMaxSize().then(if(book)
                         Modifier.shadow(2.dp,RoundedCornerShape(11.dp),clip=false,ambientColor=p.shadow,spotColor=p.shadow)else Modifier),
                         "paper-cover-preview",hidden=mode==3)
                 }
@@ -238,6 +241,7 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
                     PaperCoverAction(p,"CircleSlash","Remove","editor-art-none",actionsEnabled,
                         if(measured)Modifier.weight(1f)else Modifier,measured){paper=null;legacy=null;mode=3;failed=false}
                 }
+                PaperTextAction(p,"Search notebook covers","editor-original-cover-browse",actionsEnabled){browseOriginal=true}
                 if(mode==3)PaperTextAction(p,"Use automatic cover","editor-art-auto",enabled){paper=null;legacy=null;mode=0;failed=false}
                 m.customCoverImportError?.let{PaperText(it,p,13f,color=p.destructive,maxLines=4)}
                 if(failed)PaperText("Could not apply this cover. Your choices are kept.",p,13f,color=p.destructive)
@@ -286,8 +290,7 @@ private val paperCoverNames=listOf("Sailing boat","Pencil and books","Iris flowe
             }};repeat(3-row.size){Spacer(Modifier.weight(1f))}}}
             if(ids.isEmpty()&&classics.isEmpty())item("empty"){PaperText("No illustrations in this category yet.",p,13f,color=p.secondary)}
             item("asset-catalog"){
-                PaperTextAction(p,"Search high-resolution originals","editor-original-cover-browse",actionsEnabled){browseOriginal=true}
-                PaperTextAction(p,"Browse more notebook covers","editor-catalog-cover-browse",actionsEnabled,onBrowseCatalog)
+                PaperTextAction(p,"Classic-compatible artwork","editor-catalog-cover-browse",actionsEnabled,onBrowseCatalog)
             }
             item("tail"){Spacer(Modifier.height(12.dp))}
         }

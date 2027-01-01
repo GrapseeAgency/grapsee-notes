@@ -61,7 +61,13 @@ struct PaperChecklistRows:Codable,Equatable,Sendable{
         return .init(rows:tasks.map{_ in new ? .created(now:now):PaperChecklistRow()})
     }
     var canonicalSHA:String{
-        let text="ordinary-rows-v1\n"+rows.map{row in [row.id,row.createdAt.map(String.init) ?? "-",row.createdDay ?? "-",row.completedAt.map(String.init) ?? "-",row.completedDay ?? "-"].joined(separator:"|")+"\n"}.joined()
+        var text:String="ordinary-rows-v1\n"
+        for row in rows {
+            let createdAt:String=row.createdAt.map{String($0)} ?? "-"
+            let completedAt:String=row.completedAt.map{String($0)} ?? "-"
+            let fields:[String]=[row.id,createdAt,row.createdDay ?? "-",completedAt,row.completedDay ?? "-"]
+            text.append(fields.joined(separator:"|"));text.append("\n")
+        }
         return paperAssetSHA256(Data(text.utf8))
     }
     func lines(_ body:String)->[(line:Int,row:PaperChecklistRow,checked:Bool)]{

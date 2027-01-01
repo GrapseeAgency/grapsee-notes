@@ -1528,6 +1528,9 @@ private struct PaperFolderAppearanceEditor:View{
                             clearArtwork(illustration:hasAutomaticArtwork ? -1:nil)
                         }
                     }
+                    choiceButton("Find folder artwork",icon:"Search",selected:choice.hasCatalogueArtwork,id:"paper-folder-appearance-catalogue"){
+                        catalogueOwner=UUID()
+                    }
                     PaperCopy(value:"Illustrated covers",size:16,bold:true,color:p.text)
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:typeSize.isAccessibilitySize ? 2:3),spacing:9){
                         ForEach(0..<9){index in
@@ -1541,9 +1544,6 @@ private struct PaperFolderAppearanceEditor:View{
                                 .accessibilityIdentifier("paper-folder-appearance-cover-\(index)")
                                 .accessibilityAddTraits(choice.illustration==index ? .isSelected:[])
                         }
-                    }
-                    choiceButton("Installed folder artwork",icon:"Folder",selected:choice.hasCatalogueArtwork,id:"paper-folder-appearance-catalogue"){
-                        catalogueOwner=UUID()
                     }
                     PaperCopy(value:"Folder colour",size:16,bold:true,color:p.text)
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:48),spacing:7)],spacing:7){

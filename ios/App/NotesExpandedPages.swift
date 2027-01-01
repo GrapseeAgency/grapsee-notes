@@ -852,6 +852,16 @@ struct ExpandedNotesPage: View {
                     }.accessibilityLabel(paperNotebookSetSaved ? "Remove notebook set bookmark":"Bookmark notebook set")
                     .accessibilityAddTraits(paperNotebookSetSaved ? .isSelected:[]).accessibilityIdentifier("paper-folder-bookmark-set")
                 }.padding(.top,compact ? 18:34)
+                Button{createField=nil;paperFolderCatalogueOwner=UUID()}label:{
+                    HStack{
+                        GrapseePaperIcon(name:"Search",size:20,color:p.action)
+                        VStack(alignment:.leading,spacing:3){
+                            PaperCopy(value:"Find folder artwork",size:15,bold:true,color:p.action)
+                            if paperFolderCandidate.hasCatalogueArtwork{PaperCopy(value:"Catalogue artwork selected",size:12,color:p.secondary)}
+                        }
+                        Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
+                    }.frame(minHeight:48).contentShape(Rectangle())
+                }.accessibilityIdentifier("paper-folder-catalogue-open").padding(.top,8)
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:ampleText ? 2:3),spacing:compact ? 9:13){
                     ForEach(0..<9){index in
                         paperCoverChoice(index:index,selected:paperFolderCandidate.custom==nil && paperFolderCandidate.illustration==index,height:compact ? 94:104){
@@ -859,16 +869,6 @@ struct ExpandedNotesPage: View {
                         }
                     }
                 }.padding(.top,9)
-                Button{createField=nil;paperFolderCatalogueOwner=UUID()}label:{
-                    HStack{
-                        GrapseePaperIcon(name:"Folder",size:20,color:p.action)
-                        VStack(alignment:.leading,spacing:3){
-                            PaperCopy(value:"Installed folder artwork",size:15,bold:true,color:p.action)
-                            if paperFolderCandidate.hasCatalogueArtwork{PaperCopy(value:"Catalogue artwork selected",size:12,color:p.secondary)}
-                        }
-                        Spacer();GrapseePaperIcon(name:"ChevronRight",size:15,color:p.secondary)
-                    }.frame(minHeight:48).contentShape(Rectangle())
-                }.accessibilityIdentifier("paper-folder-catalogue-open").padding(.top,8)
                 if paperFolderCandidate.hasCatalogueArtwork{
                     Button{
                         paperFolderCandidate.custom=nil;paperFolderCandidate.illustration=nil
@@ -2890,6 +2890,7 @@ struct ExpandedNotesPage: View {
                         PaperCopy(value:"This is the actual saved notebook file, not an estimated total for app caches or separate sidecars.",size:13,color:paperPalette.secondary)
                         PaperCopy(value:"\(book.notes.count) notes · \(book.deletedNotes.count) in Bin · \(book.revisions.count) saved prior versions",size:14,color:paperPalette.text)
                         Button("Review Recently Deleted"){paperSettingsSheet=nil;DispatchQueue.main.async{onNavigate(.bin)}}.frame(minHeight:44)
+                        PaperLegacyArtworkSettings(p:paperPalette)
                     default:
                         PaperCopy(value:"Working offline",size:19,bold:true,color:paperPalette.text)
                         PaperCopy(value:"Use the plus button to start a page. Type a slash to find formatting commands. Your notes are saved in the local notebook. If a media import or save fails, review the error before leaving the editor.",size:14,color:paperPalette.secondary)
@@ -4801,7 +4802,7 @@ private struct PaperNotebookBackupRequest:Identifiable,Sendable{let id:UUID;let 
             ScrollView{
                 VStack(alignment:.leading,spacing:18){
                     PaperCopy(value:"Local notebook",size:19,bold:true,color:p.text)
-                    PaperCopy(value:"Cloud synchronization is not available. Export an actual local notebook copy with notes, folders, attachments, archive, Bin and saved versions. Separate drafts, interrupted media, recovery copies, reminders, template preferences and installed artwork packs are not included.",size:14,color:p.secondary)
+                    PaperCopy(value:"Cloud synchronization is not available. Export an actual local notebook copy with notes, folders, attachments, archive, Bin and saved versions. Separate drafts, interrupted media, recovery copies, reminders, template preferences and the read-only artwork library is not duplicated into backups.",size:14,color:p.secondary)
                     Button{prepare(renderedOwner:renderedOwner)}label:{
                         Text("Export notebook file").frame(minHeight:44).contentShape(Rectangle())
                     }.disabled(busy).accessibilityIdentifier("paper-backup-export")
